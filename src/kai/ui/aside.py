@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+import threading
 import time
 
 from PySide6.QtCore import QObject, QPoint, Qt, QThread, Signal
@@ -22,11 +23,12 @@ from kai.tools import overlay
 log = logging.getLogger(__name__)
 
 WDA_EXCLUDEFROMCAPTURE = 0x11  # Windows 10 2004 and later
+UI_WAIT = 1.0  # seconds a tool thread waits for the window; the UI may be busy or quitting
 
 
 class Aside(QObject):
-    _step = Signal(object)
-    _hide = Signal(bool)
+    _step = Signal(object, object)  # (point, threading.Event set when done)
+    _hide = Signal(bool, object)
 
     def __init__(self, window) -> None:
         super().__init__()
@@ -34,8 +36,10 @@ class Aside(QObject):
         self._folded = False  # the panel was open and kai folded it
         self._moved_from: QPoint | None = None
         self._excluded = False  # Windows leaves the window out of captures
-        self._step.connect(self._do_step, Qt.BlockingQueuedConnection)
-        self._hide.connect(self._do_hide, Qt.BlockingQueuedConnection)
+        # Queued, not blocking: a tool thread must never wait forever on a UI thread
+        # that is quitting (Python joins those threads at exit).
+        self._step.connect(self._step_queued, Qt.QueuedConnection)
+        self._hide.connect(self._hide_queued, Qt.QueuedConnection)
         overlay.register(self.step_aside, self.set_hidden)
 
     def exclude_from_capture(self) -> None:
@@ -59,8 +63,9 @@ class Aside(QObject):
         if self._on_ui_thread():
             self._do_step(point)
         else:
-            self._step.emit(point)
-            if point is not None:
+            done = threading.Event()
+            self._step.emit(point, done)
+            if done.wait(UI_WAIT) and point is not None:
                 time.sleep(0.1)  # let the window manager finish a move before the click
 
     def set_hidden(self, hidden: bool) -> None:
@@ -69,11 +74,25 @@ class Aside(QObject):
         if self._on_ui_thread():
             self._do_hide(hidden)
         else:
-            self._hide.emit(hidden)
-            if hidden:
+            done = threading.Event()
+            self._hide.emit(hidden, done)
+            if done.wait(UI_WAIT) and hidden:
                 time.sleep(0.15)  # let the compositor repaint without kai
 
+
     # ---- UI thread ----
+
+    def _step_queued(self, point, done: threading.Event) -> None:
+        try:
+            self._do_step(point)
+        finally:
+            done.set()
+
+    def _hide_queued(self, hidden: bool, done: threading.Event) -> None:
+        try:
+            self._do_hide(hidden)
+        finally:
+            done.set()
 
     def _do_step(self, point) -> None:
         w = self.window

@@ -7,13 +7,15 @@ import os
 import time
 from pathlib import Path
 
+from kai.tools.apps import resolve
+
 MAX_ENTRIES = 200
 MAX_RESULTS = 50
 SEARCH_SECONDS = 8
 
 
 def _resolve(path: str | None) -> Path:
-    return Path(os.path.expandvars(os.path.expanduser(path or "~"))).resolve()
+    return resolve(path)  # refuses network paths
 
 
 def list_directory(path: str = "~") -> dict:
@@ -21,8 +23,10 @@ def list_directory(path: str = "~") -> dict:
     if not folder.is_dir():
         raise FileNotFoundError(f"Not a folder: {folder}")
     entries = []
+    truncated = False
     for entry in sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
         if len(entries) >= MAX_ENTRIES:
+            truncated = True
             break
         try:
             is_dir = entry.is_dir()
@@ -33,12 +37,14 @@ def list_directory(path: str = "~") -> dict:
             })
         except OSError:
             continue
-    return {"path": str(folder), "entries": entries, "truncated": len(entries) >= MAX_ENTRIES}
+    return {"path": str(folder), "entries": entries, "truncated": truncated}
 
 
 def search_files(pattern: str, folder: str = "~") -> dict:
     """Find files whose name matches a glob pattern (case-insensitive) under a folder."""
     root = _resolve(folder)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Not a folder: {root}")
     pattern = pattern.lower() if any(c in pattern for c in "*?[") else f"*{pattern.lower()}*"
     deadline = time.monotonic() + SEARCH_SECONDS
     matches: list[str] = []

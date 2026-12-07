@@ -94,6 +94,10 @@ def _to_screen(x: float, y: float) -> tuple[int, int]:
 def click_point(px: int, py: int, button: str = "left", double: bool = False) -> None:
     from pynput.mouse import Button, Controller
 
+    if own := desktop.own_window_at(px, py):
+        # kai's own dialogs (permission, diagnostics, settings) are the user's to answer.
+        raise PermissionError(f"Not clicked: that point is on kai's own '{own}' window, "
+                              "which only the user may use.")
     overlay.step_aside((px, py))
     mouse = Controller()
     mouse.position = (px, py)

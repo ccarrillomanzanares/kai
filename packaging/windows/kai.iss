@@ -1,5 +1,5 @@
 ; Inno Setup script for kai. Build from the repository root after PyInstaller:
-;   iscc /DAppVersion=0.1.0 packaging\windows\kai.iss
+;   iscc /DAppVersion=X.Y.Z packaging\windows\kai.iss
 ; Installs for the current user only (no administrator rights needed).
 
 #ifndef AppVersion

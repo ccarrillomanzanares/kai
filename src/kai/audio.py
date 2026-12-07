@@ -91,22 +91,27 @@ class _Stream:
             self._last_status_log = self.last_callback
             log.warning("%s status: %s", type(self).__name__, status)
 
-    def restart(self) -> None:
-        log.warning("Restarting %s", type(self).__name__)
-        self.stop()
-        self.start()
-
     def start(self) -> None:  # pragma: no cover - overridden
         raise NotImplementedError
 
+    def _open(self, stream) -> None:
+        """Start a new stream; if that fails, close it so a later start() tries again."""
+        self._stream = stream
+        try:
+            stream.start()
+        except Exception:
+            self.stop()
+            raise
+        self.last_callback = time.monotonic()
+
     def stop(self) -> None:
-        if self._stream:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception as e:
-                log.warning("Closing %s failed: %s", type(self).__name__, e)
-            self._stream = None
+        stream, self._stream = self._stream, None
+        if stream:
+            for step in (stream.stop, stream.close):  # close even if stop fails
+                try:
+                    step()
+                except Exception as e:
+                    log.warning("Closing %s failed: %s", type(self).__name__, e)
 
 
 class Microphone(_Stream):
@@ -120,12 +125,10 @@ class Microphone(_Stream):
 
         if self._stream:
             return
-        self._stream = sd.RawInputStream(
+        self._open(sd.RawInputStream(
             samplerate=IN_RATE, channels=1, dtype="int16", blocksize=IN_BLOCK,
             device=_find_input(self.device), callback=self._callback,
-        )
-        self._stream.start()
-        self.last_callback = time.monotonic()
+        ))
 
     def _callback(self, indata, frames, time_info, status) -> None:
         self._note(status)
@@ -150,11 +153,9 @@ class Speaker(_Stream):
 
         if self._stream:
             return
-        self._stream = sd.RawOutputStream(
+        self._open(sd.RawOutputStream(
             samplerate=OUT_RATE, channels=1, dtype="int16", callback=self._callback
-        )
-        self._stream.start()
-        self.last_callback = time.monotonic()
+        ))
 
     def stop(self) -> None:
         super().stop()

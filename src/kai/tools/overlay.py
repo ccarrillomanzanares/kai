@@ -2,7 +2,7 @@
 
 The app registers hooks at start; without them (tests, CLI) these do nothing.
 Tools call them from worker threads; the hooks run on the UI thread and return
-once the window has moved or hidden.
+once the window has moved or hidden, or after a second if the UI doesn't answer.
 """
 
 from __future__ import annotations

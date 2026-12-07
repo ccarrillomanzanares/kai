@@ -24,8 +24,64 @@ def _detached(cmd: list[str]) -> None:
     subprocess.Popen(cmd, **kwargs)
 
 
+# File types that run code when opened: opening one is running a program, so it is
+# confirmed like a command (see tools.needs_confirmation).
+_RUNNABLE = {
+    ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf",
+    ".wsh", ".hta", ".msi", ".msp", ".msc", ".cpl", ".scr", ".pif", ".lnk", ".url", ".jar",
+    ".reg", ".appref-ms", ".application", ".library-ms", ".settingcontent-ms", ".appx",
+    ".msix", ".appinstaller", ".sh", ".bash", ".zsh", ".run", ".bin", ".desktop",
+    ".appimage", ".py", ".pyw", ".pl", ".rb", ".command", ".app", ".deb", ".rpm",
+    ".chm", ".jnlp", ".xll", ".diagcab", ".iso", ".img", ".vhd", ".vhdx",
+    # These make Windows reach a network location, like a UNC path.
+    ".search-ms", ".searchconnector-ms", ".scf",
+}
+
+
+def is_network_path(path: str) -> bool:
+    """Network (UNC) paths, like //server/share: opening one makes Windows sign in to that
+    server with the user's credentials, which leaks a password hash to whoever runs it."""
+    p = os.path.expandvars(os.path.expanduser(path or "")).strip()
+    return p.startswith(("\\\\", "//"))
+
+
+def resolve(path: str | None) -> Path:
+    """A local path, with ~ and environment variables expanded."""
+    if is_network_path(path or ""):
+        raise PermissionError("kai doesn't open network paths (//server/share).")
+    return Path(os.path.expandvars(os.path.expanduser(path or "~"))).resolve()
+
+
+def is_runnable(path: str) -> bool:
+    """Whether opening this path would run a program or script."""
+    try:
+        target = resolve(path)
+    except (PermissionError, OSError, ValueError):
+        return True
+    if target.is_dir():
+        return target.suffix.lower() == ".app"  # macOS app bundles are folders
+    suffixes = {s.lower() for s in target.suffixes[-1:]}
+    if sys.platform == "win32":
+        pathext = os.environ.get("PATHEXT", "").lower().split(";")
+        if suffixes & {e for e in pathext if e}:
+            return True
+    elif target.is_file() and os.access(target, os.X_OK) and _is_program(target):
+        return True  # not just the execute bit: exFAT and NTFS drives set it on everything
+    return bool(suffixes & _RUNNABLE)
+
+
+def _is_program(path: Path) -> bool:
+    """A binary or a script with a #! line."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return True
+    return head.startswith((b"\x7fELF", b"#!"))
+
+
 def open_path(path: str) -> str:
-    target = Path(os.path.expandvars(os.path.expanduser(path))).resolve()
+    target = resolve(path)
     if not target.exists():
         raise FileNotFoundError(f"Not found: {target}")
     if sys.platform == "win32":
@@ -98,8 +154,9 @@ def _open_windows_app(name: str) -> str:
         # shell:AppsFolder launches both classic and Microsoft Store apps by AppID.
         _detached(["explorer.exe", f"shell:AppsFolder\\{apps[match]}"])
         return f"Launched {match}"
-    if shutil.which(name):
-        # Not in the Start menu but on PATH (notepad, calc, …).
+    if shutil.which(name) and not any(c in name for c in "\\/:"):
+        # Not in the Start menu but on PATH (notepad, calc, …). Never a path: that
+        # would run any file, unconfirmed (open_path asks first for programs).
         subprocess.run(["cmd", "/c", "start", "", name], check=True,
                        creationflags=subprocess.CREATE_NO_WINDOW)
         return f"Launched {name}"
@@ -116,7 +173,7 @@ def open_app(name: str) -> str:
     else:
         if entry := _linux_desktop_entry(name):
             _detached(["gtk-launch", entry])
-        elif exe := shutil.which(name.lower()):
+        elif "/" not in name and (exe := shutil.which(name.lower())):
             _detached([exe])
         else:
             raise FileNotFoundError(f"No application found for '{name}'")

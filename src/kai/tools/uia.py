@@ -17,10 +17,13 @@ falls back to look_at_screen.
 
 from __future__ import annotations
 
+import os
+import queue
 import sys
 import textwrap
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 
@@ -87,16 +90,55 @@ _WIN_ROLES = {
     "MenuBarControl": None, "ToolBarControl": None,
 }
 
-_uia_executor: ThreadPoolExecutor | None = None
-
 READ_TIMEOUT = 10  # seconds to read a window
 PRESS_WAIT = 2  # seconds; longer means the app opened a modal dialog and is waiting
 
 
-def _executor() -> ThreadPoolExecutor:
+class _Worker:
+    """One daemon thread running calls in order. Unlike a ThreadPoolExecutor's, it is
+    not joined at exit, so a call stuck behind a modal dialog can't keep kai from quitting."""
+
+    def __init__(self):
+        self._calls: queue.SimpleQueue = queue.SimpleQueue()
+        self._closed = False
+        threading.Thread(target=self._run, name="kai-uia", daemon=True).start()
+
+    def submit(self, fn, *args) -> Future:
+        future: Future = Future()
+        self._calls.put((future, fn, args))
+        return future
+
+    def shutdown(self) -> None:
+        """Cancel what is queued; the call under way finishes whenever it can."""
+        self._closed = True
+        self._calls.put(None)
+
+    def _run(self) -> None:
+        failed = None
+        try:
+            keep = _uia_init()  # noqa: F841 - COM stays initialized while this thread lives
+        except Exception as e:  # e.g. no uiautomation: every call reports it
+            failed = e
+        while (item := self._calls.get()) is not None:
+            future, fn, args = item
+            if self._closed:
+                future.cancel()
+            elif future.set_running_or_notify_cancel():
+                try:
+                    if failed:
+                        raise failed
+                    future.set_result(fn(*args))
+                except BaseException as e:
+                    future.set_exception(e)
+
+
+_uia_executor: _Worker | None = None
+
+
+def _executor() -> _Worker:
     global _uia_executor
     if _uia_executor is None:
-        _uia_executor = ThreadPoolExecutor(1, "kai-uia", initializer=_uia_init)
+        _uia_executor = _Worker()
     return _uia_executor
 
 
@@ -105,16 +147,16 @@ def _abandon_thread() -> None:
     Leave it waiting and use a fresh one; its elements can't be used any more."""
     global _uia_executor
     if _uia_executor is not None:
-        _uia_executor.shutdown(wait=False, cancel_futures=True)
+        _uia_executor.shutdown()
     _uia_executor = None
     _last.clear()
 
 
-def _uia_init() -> None:
+def _uia_init():
     import uiautomation as auto
 
-    # COM must be initialized in this thread and stay so; keep the initializer alive.
-    globals()["_uia_initializer"] = auto.UIAutomationInitializerInThread()
+    # COM must be initialized in the thread and stay so: the caller keeps this alive.
+    return auto.UIAutomationInitializerInThread()
 
 
 def _is_windows_terminal(ctrl, root) -> bool:
@@ -207,6 +249,11 @@ def _atspi_window(title: str):
         app = desktop_.get_child_at_index(i)
         if app is None:
             continue
+        try:
+            if app.get_process_id() == os.getpid():
+                continue  # kai's own dialogs are the user's to answer
+        except Exception:
+            pass
         for j in range(app.get_child_count()):
             w = app.get_child_at_index(j)
             if w is not None and w.get_name():
@@ -287,6 +334,11 @@ def _collect(window: str) -> tuple[str, list[Element]]:
         return _linux_elements(window)
     raise RuntimeError("Reading windows is supported on Windows and Linux. "
                        "Use look_at_screen instead.")
+
+
+def last_window() -> str:
+    """Title of the window read_window last read, which its numbers refer to."""
+    return _last_window
 
 
 def read_window(window: str) -> str:
@@ -442,7 +494,12 @@ def fill_field(number: int, text: str) -> str:
     from kai.tools import screen
 
     element = _get(number)
-    if not element.role.endswith("field") and element.role not in ("dropdown", "document"):
+    if element.role == "document":
+        # fill_field selects everything before typing: in a document that is the user's work.
+        raise ValueError(f"{element.describe()} is a whole document: fill_field would replace "
+                         "all its text. To add or change text in it, use click_element on it "
+                         "(or click where the text goes) and then type_text.")
+    if not element.role.endswith("field") and element.role != "dropdown":
         raise ValueError(f"{element.describe()} is not a text field. Read the window again: "
                          "numbers change when the app changes.")
     _focus_window()

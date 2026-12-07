@@ -16,6 +16,17 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/home/ccmai/kai-diag
 PrivateTmp=true
+# Reports hold logs, maybe conversations and screenshots: readable by ccmai only.
+UMask=0077
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+MemoryMax=256M
+TasksMax=64
 
 [Install]
 WantedBy=multi-user.target

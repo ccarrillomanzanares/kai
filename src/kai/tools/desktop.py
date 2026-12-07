@@ -6,6 +6,7 @@ Wayland sessions block synthetic input and window control by design.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 import time
@@ -18,6 +19,26 @@ _TERMINAL = re.compile(
     r"terminal|powershell|cmd\.exe|command prompt|s[ií]mbolo del sistema|bash|zsh|konsole|iterm",
     re.IGNORECASE,
 )
+
+# Programs whose windows run what is typed into them: terminals by process name (their
+# titles change with what runs inside), and the places Windows runs a typed command from.
+_TERMINAL_APPS = {
+    "powershell", "pwsh", "cmd", "windowsterminal", "wt", "openconsole", "conhost", "wsl",
+    "mintty", "bash", "gnome-terminal-server", "konsole", "xterm", "uxterm", "alacritty",
+    "kitty", "wezterm", "wezterm-gui", "tilix", "xfce4-terminal", "mate-terminal",
+    "terminator", "foot", "lxterminal", "qterminal", "terminology", "ptyxis", "kgx",
+    "tabby", "hyper", "warp", "ghostty", "rio", "putty",
+}
+# Start search, File Explorer (its address bar runs commands, and it hosts the Run
+# dialog) and the Linux run prompts.
+_LAUNCHER_APPS = {"searchhost", "searchapp", "startmenuexperiencehost", "explorer",
+                  "krunner", "xfce4-appfinder", "albert", "ulauncher", "rofi", "dmenu",
+                  "synapse", "gnome-shell"}
+_LAUNCHER_TITLES = {"run", "ejecutar", "executar", "exécuter", "ausführen", "esegui",
+                    "uitvoeren", "create new task", "crear nueva tarea"}
+# Windows of kai itself, for when a window's process can't be read.
+OWN_TITLES = {"kai", "kai needs your permission", "Send diagnostics", "Settings",
+              "Welcome to kai"}
 
 # Spoken/common key names -> pynput Key attribute names.
 _KEY_ALIASES = {
@@ -57,12 +78,31 @@ def _pywinctl():
     return pywinctl
 
 
+def _pid(w) -> int | None:
+    try:
+        return w.getPID()
+    except Exception:
+        return None
+
+
+def is_own(w) -> bool:
+    """Whether a window belongs to kai: kai never types into or clicks its own windows."""
+    pid = _pid(w)
+    return pid == os.getpid() if pid is not None else (w.title or "") in OWN_TITLES
+
+
+def _app(w) -> str:
+    try:
+        return (w.getAppName() or "").lower().removesuffix(".exe")
+    except Exception:
+        return ""
+
+
 def _windows():
     pywinctl = _pywinctl()
 
-    own = {"kai", "kai needs your permission", "Send diagnostics", "Settings"}
     found = pywinctl.getAllWindows() or _client_list()
-    return [w for w in found if w.title not in own and _is_real(w)]
+    return [w for w in found if _is_real(w) and not is_own(w)]
 
 
 def _client_list() -> list:
@@ -153,13 +193,70 @@ def _ensure_target(window: str | None) -> str:
     if window:
         return focus_window(window).removeprefix("Focused ")
     active = _pywinctl().getActiveWindow()
-    if active is None or active.title in ("kai", "kai needs your permission"):
+    if active is None or is_own(active):
         raise RuntimeError("kai's own window is focused. Pass the target window's title.")
     return f"'{active.title}'"
 
 
 def is_terminal(window: str | None) -> bool:
     return bool(window and _TERMINAL.search(window))
+
+
+def target(window: str | None):
+    """The window keys would go to: the one named (as _find_window matches it), else
+    the active one. None if there is none."""
+    if window:
+        return _find_window(window)
+    return _pywinctl().getActiveWindow()
+
+
+def target_title(window: str | None) -> str:
+    """The real title of the window keys would go to, for the confirmation dialog."""
+    try:
+        w = target(window)
+    except Exception:
+        w = None
+    return f"'{w.title}'" if w is not None else (window or "the active window")
+
+
+def runs_commands(window: str | None) -> bool:
+    """Whether text or keys sent to this window could run commands: a terminal, the Run
+    dialog or the Start search. Judged on the window actually reached, not on the name
+    the model gave, since names match loosely and terminals retitle themselves."""
+    if is_terminal(window):
+        return True
+    try:
+        w = target(window)
+    except Exception:
+        return False  # no such window: the tool fails before typing anything
+    if w is None:
+        return True  # can't tell where the keys go
+    title = (w.title or "").strip()
+    app = _app(w)
+    if app in _TERMINAL_APPS or app in _LAUNCHER_APPS or title.lower() in _LAUNCHER_TITLES:
+        return True
+    # The title only when the program is unknown: a browser tab named "PowerShell docs"
+    # is not a terminal.
+    return not app and is_terminal(title)
+
+
+def uses_system_key(keys: str) -> bool:
+    """Whether a shortcut reaches system places that run commands whatever window has the
+    focus: the Windows/Super key (Start, Run), alt+f2 and alt+space (Linux run prompts)."""
+    names = {_KEY_ALIASES.get(k, k) for k in re.split(r"\s*\+\s*", keys.strip().lower())}
+    return bool(names & {"cmd", "cmd_l", "cmd_r"}) or (
+        "alt" in names and bool(names & {"f2", "space"}))
+
+
+def own_window_at(px: int, py: int) -> str | None:
+    """Title of a kai window (other than the bar, which moves away) at a screen point."""
+    try:
+        w = _pywinctl().getTopWindowAt(px, py)
+    except Exception:
+        return None
+    if w is not None and is_own(w) and (w.title or "") != "kai":
+        return w.title or "kai"
+    return None
 
 
 def type_text(text: str, window: str | None = None) -> str:

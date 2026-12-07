@@ -55,14 +55,44 @@ def test_long_silent_tool_runs_are_nudged_then_stopped(monkeypatch):
             types.FunctionCall(id="1", name="get_datetime", args={})])
 
     async def scenario():
+        agent._session = Session()
         for _ in range(live.MAX_SILENT_RUN + 2):
-            await agent._handle_tool_call(Session(), tool_call())
+            await agent._handle_tool_call(agent._session, tool_call())
 
     asyncio.run(scenario())
     assert len(calls) == live.MAX_SILENT_RUN  # the rest were refused without running
     assert "note" in sent[live.LONG_RUN - 1].response
     assert "Stopped" in sent[-1].response["error"]
-    agent._silent_tools = 0  # speaking resets the count
+
+
+def test_a_tool_result_that_outlives_its_connection_reaches_the_next_one(monkeypatch):
+    from google.genai import types
+
+    agent = live.LiveAgent("key", full_duplex=True)
+    old, new = [], []
+
+    class Old:
+        async def send_tool_response(self, function_responses):
+            old.extend(function_responses)
+
+    class New:
+        async def send_realtime_input(self, text):
+            new.append(text)
+
+    first, second = Old(), New()
+
+    def run_tool(name, args, *a):
+        agent._session = second  # the connection was renewed while the tool ran
+        return {"result": "done"}
+
+    monkeypatch.setattr(live.tools, "call", run_tool)
+    agent._session = first
+    call = types.LiveServerToolCall(function_calls=[
+        types.FunctionCall(id="1", name="get_datetime", args={})])
+    asyncio.run(agent._handle_tool_call(first, call))
+    assert not old  # the old connection is gone
+    assert len(new) == 1 and "it finished" in new[0] and "done" not in new[0]
+    assert not agent._late_results
 
 
 def test_only_key_errors_are_fatal():

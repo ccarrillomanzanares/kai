@@ -21,10 +21,12 @@ from kai.voices import ACCENTS, AUTO, CUSTOM, VOICES
 
 PERMISSION_HINTS = {
     Permission.STRICT: "kai asks before opening, typing or running anything.",
-    Permission.BALANCED: "kai asks before running commands, closing programs or typing "
-                         "in a terminal.",
-    Permission.TRUSTED: "kai acts on its own. It still asks before deleting, uninstalling "
-                        "or shutting down.",
+    Permission.BALANCED: "kai asks before running commands or programs, closing "
+                         "programs, and typing where commands run (a terminal, Run, "
+                         "File Explorer).",
+    Permission.TRUSTED: "kai acts on its own. It still asks before commands that look like "
+                        "they delete, uninstall or shut down, and before running programs, "
+                        "but that check can miss some: only for tasks you watch.",
 }
 
 

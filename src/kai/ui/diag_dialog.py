@@ -38,8 +38,8 @@ def _preview(report: dict) -> str:
 class _Uploader(QThread):
     done = Signal(str, str)  # (report id, error)
 
-    def __init__(self, report: dict):
-        super().__init__()
+    def __init__(self, report: dict, parent=None):
+        super().__init__(parent)
         self._report = report
 
     def run(self) -> None:
@@ -47,6 +47,8 @@ class _Uploader(QThread):
             self.done.emit(diag.upload(self._report), "")
         except RuntimeError as e:
             self.done.emit("", str(e))
+        except Exception as e:  # anything else must not leave the dialog on "Sending…"
+            self.done.emit("", f"Sending failed ({type(e).__name__}). Try again.")
 
 
 class DiagDialog(QDialog):
@@ -111,8 +113,11 @@ class DiagDialog(QDialog):
         self.send_btn.setEnabled(False)
         self.include.setEnabled(False)
         self.send_btn.setText("Sending…")
-        self._uploader = _Uploader(self._report)
+        # Owned by the app, not the dialog: closing the dialog mid-upload must not
+        # destroy a running thread.
+        self._uploader = _Uploader(self._report, QApplication.instance())
         self._uploader.done.connect(self._on_done)
+        self._uploader.finished.connect(self._uploader.deleteLater)
         self._uploader.start()
 
     def _on_done(self, report_id: str, error: str) -> None:

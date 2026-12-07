@@ -28,6 +28,7 @@ class Controller:
     def __init__(self, window: MainWindow, record_run: bool = False):
         self.window = window
         self.agent = None
+        self._confirm_dialogs: dict[int, ConfirmDialog] = {}  # open ones, by request id
         self.record_run = record_run  # --record: keep recording whatever Settings say
         window.text_submitted.connect(self._send_text)
         window.mic_toggled.connect(self._toggle_mic)
@@ -63,48 +64,72 @@ class Controller:
         a.fatal_error.connect(self._on_fatal)
         a.ui_action.connect(self._on_ui_action)
         a.confirm_requested.connect(lambda rid, title, detail: self._on_confirm_requested(a, rid, title, detail))
+        a.confirm_closed.connect(self._close_confirmation)
         a.set_mic_enabled(self.window.mic_btn.isChecked())
         a.set_permission_level(Permission(settings["permissions"]))
         a.start()
 
     def stop_agent(self) -> None:
-        if self.agent:
-            self.agent.blockSignals(True)
-            self.agent.stop()
-            self.agent = None
+        agent, self.agent = self.agent, None
+        if agent:
+            agent.blockSignals(True)
+            try:
+                agent.stop()
+            finally:
+                # Its confirmations are cancelled: an Allow there would do nothing.
+                for request_id in list(self._confirm_dialogs):
+                    self._close_confirmation(request_id)
 
     def change_key(self) -> bool:
-        if OnboardingDialog(self.window).exec() == QDialog.Accepted:
+        dialog = OnboardingDialog(self.window)
+        accepted = dialog.exec() == QDialog.Accepted
+        dialog.deleteLater()
+        if accepted:
             self.start_agent()
-            return True
-        return False
+        return accepted
 
     def open_settings(self) -> None:
         before = config.load_settings()
         dialog = SettingsDialog(self.window)
-        if dialog.exec() != QDialog.Accepted:
+        accepted = dialog.exec() == QDialog.Accepted
+        voice_changed = accepted and dialog.voice_changed(before)
+        dialog.deleteLater()
+        if not accepted:
             return
         after = config.load_settings()
         transcript.set_enabled(after["record_conversation"] or self.record_run)
         self.headset.set_enabled(after["headset_button"])
+        logs.set_detailed(after["detailed_logs"])
         if before["record_conversation"] and not after["record_conversation"]:
             transcript.delete()
-        if not self.agent:
-            return
         changed = sorted(k for k in after if after[k] != before.get(k))
         logging.getLogger("kai").info("Settings changed: %s", ", ".join(changed) or "nothing")
-        logs.set_detailed(after["detailed_logs"])
-        if dialog.voice_changed(before):
+        if not self.agent:
+            return
+        if voice_changed:
             self.start_agent()  # voice, accent and microphone are fixed per session
         else:
             self.agent.set_permission_level(Permission(after["permissions"]))
 
     def open_diagnostics(self) -> None:
-        DiagDialog(self.window).exec()
+        dialog = DiagDialog(self.window)
+        dialog.exec()
+        dialog.deleteLater()  # it holds the report, screenshots included
 
     def _on_confirm_requested(self, agent, request_id: int, title: str, detail: str) -> None:
-        approved = ConfirmDialog(title, detail, self.window).exec() == QDialog.Accepted
+        dialog = ConfirmDialog(title, detail, self.window)
+        self._confirm_dialogs[request_id] = dialog
+        try:
+            approved = dialog.exec() == QDialog.Accepted
+        finally:
+            self._confirm_dialogs.pop(request_id, None)
+            dialog.deleteLater()
         agent.resolve_confirmation(request_id, approved)
+
+    def _close_confirmation(self, request_id: int) -> None:
+        """The request timed out or was cancelled: close its dialog as declined."""
+        if dialog := self._confirm_dialogs.pop(request_id, None):
+            dialog.reject()
 
     def _on_ui_action(self, name: str) -> None:
         if name == "open_diagnostics":
@@ -118,8 +143,9 @@ class Controller:
         self.change_key()
 
     def _send_text(self, text: str) -> None:
-        if self.agent:
-            self.agent.send_text(text)
+        if not (self.agent and self.agent.send_text(text)):
+            self.window.show_notice("Not connected: that message wasn't sent. "
+                                    "Send it again once kai is listening.")
 
     def _toggle_mic(self, on: bool) -> None:
         if self.agent:

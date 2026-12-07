@@ -42,21 +42,38 @@ PERMISSION_LABELS = {
     Permission.TRUSTED: "Only ask before destructive commands",
 }
 
-# Commands that delete, wipe, uninstall or power off: confirmed at every level.
-_DESTRUCTIVE = re.compile(
-    r"\brm\b|\brmdir\b|\brd\b|\bdel\b|\berase\b|remove-item|\bri\b|clear-content|"
-    r"\bformat(\.com)?\s+[a-z]:|format-volume|mkfs|\bdd\b|diskpart|clear-disk|\bshred\b|\bwipe|"
-    r"shutdown|restart-computer|stop-computer|\breboot\b|\bpoweroff\b|\bhalt\b|"
-    r"reg(\.exe)?\s+delete|remove-itemproperty|uninstall|\bapt(-get)?\s+(remove|purge)|"
-    r"\bbrew\s+uninstall|\bwinget\s+uninstall|\bchmod\b|\bchown\b|takeown|icacls|"
-    r"\bmv\b|move-item|\bmove\b|>\s*[^&|]|"
-    r"stop-process|\bspps\b|taskkill|\bpkill\b|\bkillall\b|\bkill\s+-9",
-    re.IGNORECASE,
-)
+# Commands that delete, wipe, uninstall or power off, and ways to run code that can't be
+# read beforehand: confirmed at every level. A safety net, not a guarantee.
+_DESTRUCTIVE_PARTS = [
+    r"\brm\b", r"\brmdir\b", r"\brd\b", r"\bdel\b", r"\berase\b", r"remove-item", r"\bri\b",
+    r"clear-content", r"\bformat(\.com)?\s+[a-z]:", r"format-volume", r"mkfs", r"\bdd\b",
+    r"diskpart", r"clear-disk", r"\bshred\b", r"\bwipe",
+    r"shutdown", r"restart-computer", r"stop-computer", r"\breboot\b", r"\bpoweroff\b",
+    r"\bhalt\b", r"reg(\.exe)?\s+delete", r"remove-itemproperty", r"uninstall",
+    r"\bapt(-get)?\s+(remove|purge)", r"\bbrew\s+uninstall", r"\bwinget\s+uninstall",
+    r"\bchmod\b", r"\bchown\b", r"takeown", r"icacls",
+    r"\bmv\b", r"move-item", r"\bmove\b", r">\s*[^&|]",
+    r"stop-process", r"\bspps\b", r"taskkill", r"\bpkill\b", r"\bkillall\b", r"\bkill\s+-9",
+    # Other ways to delete or overwrite.
+    r"[.:](delete|move|writeall(text|bytes|lines))\s*\(", r"rmtree", r"\bunlink\b",
+    r"-delete\b", r"\bgit\s+(clean|reset\s+--hard)", r"set-content", r"out-file",
+    r"\bsc\s+delete", r"\btruncate\b",
+    # Running code that is downloaded or hidden.
+    r"\biex\b", r"invoke-expression", r"frombase64string", r"-outfile\b",
+    r"\b(powershell|pwsh)(\.exe)?\b[^|;\n]*\s-e\w*\s+[a-z0-9+/=]{16,}",
+    r"\|\s*((ba|z|da)?sh|pwsh|powershell|cmd|python\d?(\.\d+)?|node|perl|ruby)\b",
+    r"\$\(\s*(curl|wget|iwr|invoke-webrequest)\b",
+]
+# Parts that are also ordinary words or code ("el login del proyecto", "a -> b"): not
+# used on text typed into a terminal, which is often prose or code for a program there.
+_WORDY = {r"\brd\b", r"\bdel\b", r"\bri\b", r"\bhalt\b", r"\bmove\b", r">\s*[^&|]"}
+_DESTRUCTIVE = re.compile("|".join(_DESTRUCTIVE_PARTS), re.IGNORECASE)
+_DESTRUCTIVE_TYPED = re.compile("|".join(p for p in _DESTRUCTIVE_PARTS if p not in _WORDY),
+                                re.IGNORECASE)
 
 
-def is_destructive(command: str) -> bool:
-    return bool(_DESTRUCTIVE.search(command))
+def is_destructive(command: str, typed: bool = False) -> bool:
+    return bool((_DESTRUCTIVE_TYPED if typed else _DESTRUCTIVE).search(command))
 
 
 @dataclass(frozen=True)
@@ -126,7 +143,10 @@ TOOLS: dict[str, Tool] = {
         Tool("open_path",
              "Open a file with its default application, or a folder in the file manager.",
              _params(["path"], path=("string", "File or folder path, ~ allowed.")),
-             apps.open_path, Risk.SAFE),
+             apps.open_path, Risk.SAFE,
+             confirm_text=lambda path: (
+                 ("Run a program or script" if apps.is_runnable(path) else "Open a file"),
+                 path)),
         Tool("look_at_screen",
              "Take a screenshot so you can see the screen (or one window) as an image. Use it "
              "before acting in apps, when unsure what's on screen, and to check the result. "
@@ -157,8 +177,7 @@ TOOLS: dict[str, Tool] = {
                      window=("string", "Title (or part) of the window to type into.")),
              desktop.type_text, Risk.CONTROL,
              confirm_text=lambda text, window=None: (
-                 f"Type into {window or 'the active window'}",
-                 text if len(text) <= 600 else text[:600] + "…")),
+                 f"Type into {desktop.target_title(window)}", text)),
         Tool("press_keys",
              "Press a key or shortcut in an app, e.g. 'ctrl+t' (new tab), 'ctrl+s', 'enter', "
              "'alt+tab', 'ctrl+shift+esc'. Always pass "
@@ -167,7 +186,7 @@ TOOLS: dict[str, Tool] = {
                      window=("string", "Title (or part) of the window.")),
              desktop.press_keys, Risk.CONTROL,
              confirm_text=lambda keys, window=None: (
-                 f"Press keys in {window or 'the active window'}", keys)),
+                 f"Press keys in {desktop.target_title(window)}", keys)),
         Tool("click",
              "Click at a point of the last look_at_screen image, with x and y from 0 to 1000 "
              "(0,0 = top-left of that image). Use it when read_window can't see the element.",
@@ -192,7 +211,7 @@ TOOLS: dict[str, Tool] = {
              _params(["number", "text"], number=("integer", "Field number from read_window."),
                      text=("string", "Text to put in the field.")),
              uia.fill_field, Risk.CONTROL,
-             confirm_text=lambda number, text: (f"Type into {uia.describe(number)}", text[:600])),
+             confirm_text=lambda number, text: (f"Type into {uia.describe(number)}", text)),
         Tool("click_element",
              "Click an element listed by read_window, by its number. Buttons and links are "
              "pressed directly, so popups covering them don't matter.",
@@ -228,7 +247,7 @@ TOOLS: dict[str, Tool] = {
                      submit=("boolean", "Press Enter after typing.")),
              browser.browser_type, Risk.CONTROL,
              confirm_text=lambda element, text, submit=False: (
-                 f"Type in kai's browser ({browser.describe(element)})", text[:600])),
+                 f"Type in kai's browser ({browser.describe(element)})", text)),
         Tool("browser_scroll", "Scroll kai's browser page down or up and read what comes into view.",
              _params(["direction"], direction=("string", "'down' or 'up'.")),
              browser.browser_scroll, Risk.READ),
@@ -267,7 +286,7 @@ TOOLS: dict[str, Tool] = {
              "save). Use this to close programs; kill_process only if this fails.",
              _params(["title"], title=("string", "Window title or part of it.")),
              desktop.close_window, Risk.SENSITIVE,
-             confirm_text=lambda title: ("Close a window", title)),
+             confirm_text=lambda title: ("Close a window", desktop.target_title(title))),
         Tool("kill_process", "Force a program to quit by its process id (see list_processes). "
              "Unsaved work is lost: only when close_window fails or the app hangs.",
              _params(["pid"], pid=("integer", "Process id.")),
@@ -281,6 +300,8 @@ TOOLS: dict[str, Tool] = {
 # doesn't cover them.
 ON_THE_DESKTOP = {"look_at_screen", "click", "scroll", "read_window", "click_element",
                   "fill_field", "press_keys", "type_text", "focus_window", "open_app"}
+
+DECLINED = "The user declined this action."
 
 # Key of the JPEG in a tool result; live.py sends it as an image part, not as JSON.
 IMAGE_KEY = "_image"
@@ -298,14 +319,28 @@ def is_ui_action(name: str) -> bool:
 def needs_confirmation(tool: Tool, args: dict[str, Any], level: Permission) -> bool:
     if tool.risk is Risk.READ or tool.ui_action:
         return False
+    # Asked at every level: destructive commands, opening a program or script (that is
+    # running it), and destructive text typed where it would run as a command.
     if tool.name == "run_command" and is_destructive(args.get("command", "")):
+        return True
+    if tool.name == "open_path" and apps.is_runnable(args.get("path", "")):
+        return True
+    if tool.name == "type_text" and is_destructive(args.get("text", ""), typed=True) \
+            and desktop.runs_commands(args.get("window")):
         return True
     if level is Permission.STRICT:
         return True
     if level is Permission.BALANCED:
         if tool.risk is Risk.SENSITIVE:
             return True
-        return tool.risk is Risk.CONTROL and desktop.is_terminal(args.get("window"))
+        if tool.name == "press_keys" and desktop.uses_system_key(args.get("keys", "")):
+            return True  # win+r and the like open places that run commands
+        if tool.name in ("type_text", "press_keys"):
+            return desktop.runs_commands(args.get("window"))
+        if tool.name in ("fill_field", "click_element"):
+            # The window read_window last read: a field and OK in the Run dialog, or
+            # Explorer's address bar, run commands as well as typing does.
+            return desktop.runs_commands(uia.last_window() or None)
     return False
 
 
@@ -324,7 +359,7 @@ def call(name: str, args: dict[str, Any] | None, confirm: Confirm | None = None,
                 title, detail = name.replace("_", " ").capitalize(), ", ".join(map(str, args.values()))
             if confirm is None or not confirm(title, detail):
                 log.info("Tool %s: declined by the user", name)
-                return {"error": "The user declined this action."}
+                return {"error": DECLINED}
         if name in ON_THE_DESKTOP:
             overlay.step_aside()
         result = tool.func(**args)

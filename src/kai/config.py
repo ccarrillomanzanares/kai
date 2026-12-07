@@ -36,6 +36,13 @@ def config_dir() -> Path:
         base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     path = base / "kai"
     path.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        # Logs, the optional recording and maybe the key live here: user-only.
+        try:
+            if stat.S_IMODE(path.stat().st_mode) != 0o700:
+                path.chmod(0o700)
+        except OSError:
+            pass
     return path
 
 
@@ -67,8 +74,11 @@ def set_api_key(key: str) -> None:
     except KeyringError as e:
         log.warning("Secret store unavailable, using file fallback: %s", e)
     path = _fallback_file()
-    path.write_text(key)
-    path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    path.unlink(missing_ok=True)
+    # Created user-only, never readable by others even for a moment.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w") as f:
+        f.write(key)
 
 
 def delete_api_key() -> None:

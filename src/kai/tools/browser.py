@@ -278,7 +278,10 @@ def _call(fn, *args):
     try:
         return fn(*args)
     except Error as e:
-        if "closed" not in str(e).lower() and type(e).__name__ != "TargetClosedError":
+        # Only the browser itself having closed: page errors like
+        # net::ERR_CONNECTION_CLOSED must not restart it and lose every tab.
+        if type(e).__name__ != "TargetClosedError" and \
+                "has been closed" not in str(e).lower():
             raise
         log.info("Browser window was closed; reopening it")
         try:
@@ -310,9 +313,9 @@ def _element(page, number: int):
     # Pages often re-render after loading, dropping the marks: find it again by description.
     wanted = _described.get(number)
     _mark(page)
-    for new_number, desc in _described.items():
-        if wanted and desc == wanted:
-            return page.locator(f'[data-kai="{new_number}"]').first
+    same = [n for n, desc in _described.items() if wanted and desc == wanted]
+    if len(same) == 1:  # with several alike (e.g. "Reply" buttons) it could be any
+        return page.locator(f'[data-kai="{same[0]}"]').first
     raise LookupError(f"Element {number} is not on the page any more. Read the page again.")
 
 
@@ -322,10 +325,25 @@ def describe(number: int) -> str:
 
 # ---- tools ----
 
+def web_url(url: str) -> str:
+    """The http(s) URL to open. Other schemes are refused: file: would let a page's
+    instructions read local files through kai, javascript: and others run code."""
+    url = url.strip()
+    if re.match(r"^[a-z][a-z0-9+.-]*://", url, re.IGNORECASE):
+        if not re.match(r"^https?://", url, re.IGNORECASE):
+            raise ValueError("kai's browser only opens http and https pages.")
+        return url
+    if re.match(r"^[a-z][a-z0-9+.-]*:(?!\d)", url, re.IGNORECASE):  # mailto:, file:, …
+        raise ValueError("kai's browser only opens http and https pages.")
+    local = re.match(r"^(localhost|127\.0\.0\.1)(:\d+)?(/|$)", url)
+    return ("http://" if local else "https://") + url
+
+
 def browser_open(url: str) -> str:
+    target = web_url(url)
+
     def go():
         page = _current()
-        target = url if re.match(r"^[a-z]+:", url) else "https://" + url
         page.goto(target, wait_until="domcontentloaded")
         page.bring_to_front()
         return _snapshot(page)

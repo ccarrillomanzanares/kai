@@ -10,6 +10,7 @@ run's conversation, or the whole recording when recording is turned on.
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
 import os
 import platform
@@ -151,5 +152,7 @@ def upload(report: dict) -> str:
         except Exception:
             reason = e.reason
         raise RuntimeError(f"Upload refused: {reason}") from e
-    except (urllib.error.URLError, TimeoutError) as e:
+    except (OSError, http.client.HTTPException) as e:  # URLError, timeouts, cut connections
         raise RuntimeError(f"Could not reach the server: {e}") from e
+    except (ValueError, KeyError, TypeError) as e:  # not the JSON answer expected
+        raise RuntimeError("The server sent an unexpected answer. Try again later.") from e

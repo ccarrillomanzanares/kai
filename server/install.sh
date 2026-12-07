@@ -8,7 +8,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 CONF=/etc/apache2/sites-available/ccmai.org-ssl.conf
 ANCHOR="    ProxyPassReverse /aios-diag/ http://127.0.0.1:8091/aios-diag/"
 
-mkdir -p /home/ccmai/kai-diag
+sudo -u ccmai mkdir -p /home/ccmai/kai-diag
+sudo chmod 700 /home/ccmai/kai-diag
+sudo -u ccmai find /home/ccmai/kai-diag -type f -exec chmod 600 {} +
 sudo install -m 644 "$HERE/kai-diag.service" /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now kai-diag
