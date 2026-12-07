@@ -33,6 +33,11 @@ from kai.tools.apps import match_app
 MAX_ELEMENTS = 150
 MAX_DEPTH = 30
 TIME_BUDGET = 4.0  # seconds; huge apps are cut short rather than hanging
+# When a long page fills the list, a browser's tabs (walked after the page) are still
+# looked for this deep, with this much more time, so "switch to the Gmail tab" works.
+TAB_DEPTH = 12
+TAB_BUDGET = 1.5
+MAX_TABS = 40
 NAME_CHARS = 80
 # Of the text a terminal shows, the last lines and characters: that is where things happen.
 TERMINAL_LINES = 50
@@ -215,7 +220,32 @@ def _windows_elements(win) -> list[Element]:
                                  bool(ctrl.IsEnabled), ctrl, text))
         except Exception:  # elements can vanish while we walk
             continue
+    if len(found) >= MAX_ELEMENTS:
+        found += _windows_tabs(root, found)
     return found
+
+
+def _windows_tabs(root, found: list[Element]) -> list[Element]:
+    """Tabs of a window whose list was cut short: browser tabs come after the page."""
+    import uiautomation as auto
+
+    seen = {(e.name, e.rect) for e in found}
+    tabs, started = [], time.monotonic()
+    for ctrl, _depth in auto.WalkControl(root, includeTop=False, maxDepth=TAB_DEPTH):
+        if len(tabs) >= MAX_TABS or time.monotonic() - started > TAB_BUDGET:
+            break
+        if ctrl.ControlTypeName != "TabItemControl":
+            continue
+        try:
+            r = ctrl.BoundingRectangle
+            rect = (r.left, r.top, r.width(), r.height())
+            name = _clip(ctrl.Name)
+            if ctrl.IsOffscreen or r.width() < 2 or (name, rect) in seen:
+                continue
+            tabs.append(Element("tab", name, rect, "", bool(ctrl.IsEnabled), ctrl))
+        except Exception:
+            continue
+    return tabs
 
 
 # ---- Linux: AT-SPI ----
