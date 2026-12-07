@@ -21,6 +21,24 @@ def test_watchdog_reconnects_when_server_ignores_speech(monkeypatch):
     assert agent._voiced_since_msg == 0
 
 
+def test_watchdog_waits_while_the_server_hears_a_long_request():
+    agent = live.LiveAgent("key", full_duplex=True)
+    agent._audio_ok = False
+
+    async def scenario():
+        agent._reconnect_now = asyncio.Event()
+        agent._session = object()
+        agent._user_talking = True  # voice activity started, the user is still dictating
+        agent._last_server_msg = time.monotonic() - live.STUCK_SILENCE_SECONDS - 5
+        agent._voiced_since_msg = live.STUCK_VOICED_CHUNKS * 5
+        task = asyncio.create_task(agent._watchdog())
+        await asyncio.sleep(1.5)
+        task.cancel()
+        return agent._reconnect_now.is_set()
+
+    assert asyncio.run(scenario()) is False
+
+
 def test_watchdog_leaves_quiet_sessions_alone():
     agent = live.LiveAgent("key", full_duplex=True)
     agent._audio_ok = False

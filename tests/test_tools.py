@@ -88,6 +88,18 @@ def test_match_app(spoken, expected):
     assert match_app(spoken, start_menu) == expected
 
 
+def test_open_app_does_not_launch_a_near_spelling(monkeypatch):
+    from kai.tools import apps
+
+    launched = []
+    monkeypatch.setattr(apps, "_start_apps", (1e18, {"OpenCode": "id.opencode"}))
+    monkeypatch.setattr(apps, "_detached", launched.append)
+    monkeypatch.setattr(apps.shutil, "which", lambda name: None)
+    with pytest.raises(FileNotFoundError, match="OpenCode"):
+        apps._open_windows_app("OpenCloud")
+    assert launched == []
+
+
 def test_open_windows_app_uses_start_menu_app_id(monkeypatch):
     import json
     import subprocess

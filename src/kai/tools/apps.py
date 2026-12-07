@@ -112,7 +112,7 @@ def _linux_desktop_entry(name: str) -> str | None:
     return None
 
 
-def match_app(name: str, apps: dict[str, str]) -> str | None:
+def match_app(name: str, apps: dict[str, str], fuzzy: bool = True) -> str | None:
     """Pick the best app for a spoken name: exact, then prefix, then substring, then fuzzy."""
     wanted = name.lower().strip()
     names = {n.lower(): n for n in apps}
@@ -122,6 +122,8 @@ def match_app(name: str, apps: dict[str, str]) -> str | None:
         hits = sorted((n for n in names if test(n, wanted)), key=len)
         if hits:
             return names[hits[0]]
+    if not fuzzy:
+        return None
     close = difflib.get_close_matches(wanted, names, n=1, cutoff=0.75)
     return names[close[0]] if close else None
 
@@ -150,7 +152,9 @@ def _open_windows_app(name: str) -> str:
         apps = _windows_start_apps()
     except (OSError, ValueError, subprocess.SubprocessError):
         apps = {}
-    if match := match_app(name, apps):
+    # Only a name that contains what was said: a near spelling ("OpenCloud") would
+    # launch a different program ("OpenCode"). Those come back as suggestions.
+    if match := match_app(name, apps, fuzzy=False):
         # shell:AppsFolder launches both classic and Microsoft Store apps by AppID.
         _detached(["explorer.exe", f"shell:AppsFolder\\{apps[match]}"])
         return f"Launched {match}"
@@ -161,7 +165,9 @@ def _open_windows_app(name: str) -> str:
                        creationflags=subprocess.CREATE_NO_WINDOW)
         return f"Launched {name}"
     similar = difflib.get_close_matches(name, list(apps), n=5, cutoff=0.4)
-    hint = f" Similar apps: {', '.join(similar)}." if similar else ""
+    hint = (f" Similar apps: {', '.join(similar)}. If one is what the user said (another "
+            "spelling or language), open it by that exact name; if unsure, ask the user."
+            if similar else "")
     raise FileNotFoundError(f"No application found for '{name}'.{hint}")
 
 

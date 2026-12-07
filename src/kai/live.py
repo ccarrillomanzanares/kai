@@ -166,6 +166,9 @@ VOICED_LEVEL = 0.05  # mic chunks louder than this probably contain speech
 # silent this long, the session is assumed stuck and resumed on a new connection.
 STUCK_VOICED_CHUNKS = 40
 STUCK_SILENCE_SECONDS = 15
+# While the server says the user is still talking (voice activity start, no end yet) it
+# sends nothing until they stop: a long request is not a stuck session.
+STUCK_SPEECH_SECONDS = 90
 
 
 class State:
@@ -234,6 +237,7 @@ class LiveAgent(QObject):
                        "heard": 0, "vad": 0}
         self._last_server_msg = time.monotonic()
         self._voiced_since_msg = 0
+        self._user_talking = False  # the server heard the user start and not yet stop
         self._handle: str | None = None  # latest session resumption handle
         self._reconnect_now: asyncio.Event | None = None
         self._turn = _Turn()
@@ -487,7 +491,8 @@ class LiveAgent(QObject):
                 last_audio_try = now
             now = time.monotonic()
             silent = now - self._last_server_msg
-            if (self._session is not None and silent > STUCK_SILENCE_SECONDS
+            limit = STUCK_SPEECH_SECONDS if self._user_talking else STUCK_SILENCE_SECONDS
+            if (self._session is not None and silent > limit
                     and self._voiced_since_msg >= STUCK_VOICED_CHUNKS):
                 log.warning("Server silent for %.0fs while the user spoke (%d voiced chunks); "
                             "resuming on a new connection", silent, self._voiced_since_msg)
@@ -521,6 +526,7 @@ class LiveAgent(QObject):
                     self._session = s
                     self._last_server_msg = time.monotonic()
                     self._voiced_since_msg = 0
+                    self._user_talking = False
                     log.info("Connected to %s (resumed: %s)", MODEL, self._handle is not None)
                     transcript.note("connected" + (" (resumed)" if self._handle else ""))
                     self._set_state(State.LISTENING)
@@ -633,8 +639,13 @@ class LiveAgent(QObject):
                         log.debug("Server VAD signal: %s",
                                   msg.voice_activity_detection_signal.vad_signal_type)
                     if msg.voice_activity:
-                        log.debug("Server voice activity: %s",
-                                  msg.voice_activity.voice_activity_type)
+                        kind = msg.voice_activity.voice_activity_type
+                        log.debug("Server voice activity: %s", kind)
+                        self._user_talking = kind == types.VoiceActivityType.ACTIVITY_START
+                    elif msg.server_content and msg.server_content.model_turn:
+                        # kai answering means the user stopped. Not any content: an
+                        # interruption and its turn_complete come while they still talk.
+                        self._user_talking = False
                     if msg.usage_metadata and msg.usage_metadata.total_token_count:
                         log.debug("Usage: %s tokens", msg.usage_metadata.total_token_count)
                     if msg.tool_call_cancellation:
