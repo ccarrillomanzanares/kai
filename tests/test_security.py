@@ -115,6 +115,7 @@ def test_network_paths_are_refused(path):
             call()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the Windows way of opening apps")
 def test_open_app_does_not_run_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(apps, "_start_apps", (1e18, {}))
     with pytest.raises(FileNotFoundError):
