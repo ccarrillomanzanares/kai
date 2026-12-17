@@ -51,7 +51,7 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=${{ steps.version.outputs.version }} packaging\windows\kai.iss
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: dist/kai-*-setup.exe
@@ -94,7 +94,7 @@ jobs:
           v=$(python -c "import re;print(re.search(r'__version__ = \"(.+)\"', open('src/kai/__init__.py').read())[1])")
           packaging/linux/build-appimage.sh "$v"
           xvfb-run -a "dist/kai-$v-x86_64.AppImage" --self-test
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
           path: dist/kai-*.AppImage
