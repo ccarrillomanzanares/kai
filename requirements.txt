@@ -397,9 +397,9 @@ google-auth==2.62.0 ; sys_platform == 'linux' or sys_platform == 'win32' \
     # via
     #   -c C:/Users/carlos/AppData/Local/Temp/claude/s/846588646852/scratchpad/tested.txt
     #   google-genai
-google-genai==2.34.0 ; sys_platform == 'linux' or sys_platform == 'win32' \
-    --hash=sha256:8e182cf3f73384167b96861cf0aef5102b5070f2db1ea11002879e913806ef37 \
-    --hash=sha256:a4cb02aebc4c357f863d2938132f0e3f7967fc5e00b8a4078673f68aad340665
+google-genai==3.9.0 ; sys_platform == 'linux' or sys_platform == 'win32' \
+    --hash=sha256:959cf5e51d1efd1546d689b764a59a01149ce64264bbfc08289de05035e48b44 \
+    --hash=sha256:d5366ff26f7849b3c3eaa65b3f2bc9ae8c0c81fee23ed4c1d1dc9e3e5cb9fae9
     # via
     #   -c C:/Users/carlos/AppData/Local/Temp/claude/s/846588646852/scratchpad/tested.txt
     #   kai (pyproject.toml)
