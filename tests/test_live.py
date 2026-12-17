@@ -255,3 +255,44 @@ def test_an_error_from_long_ago_does_not_count_against_the_session(monkeypatch):
         monkeypatch, [("serve", 100, _internal_error()), ("serve", 3600, None),
                       ("serve", 3600, None), ("open", _internal_error())])
     assert agent._handle == "handle"
+
+
+def test_stop_declines_what_waits_and_refuses_tools_until_the_user_speaks(monkeypatch):
+    import threading
+
+    from google.genai import types
+
+    agent = live.LiveAgent("key", full_duplex=True)
+    calls, sent = [], []
+    monkeypatch.setattr(live.tools, "call",
+                        lambda name, args, *a: calls.append(name) or {"result": "ok"})
+
+    class Session:
+        async def send_tool_response(self, function_responses):
+            sent.extend(function_responses)
+
+    def tool_call():
+        return types.LiveServerToolCall(function_calls=[
+            types.FunctionCall(id="1", name="get_datetime", args={})])
+
+    # A confirmation waiting for the user's answer is declined by the stop.
+    answers = []
+    waiting = threading.Thread(target=lambda: answers.append(agent._confirm("Run", "dir")))
+    waiting.start()
+    while not agent._confirmations:
+        time.sleep(0.01)
+    agent.halt()
+    waiting.join(timeout=3)
+    assert answers == [False]
+    assert agent._confirm("Run", "dir") is False  # and nothing new is asked meanwhile
+
+    async def scenario():
+        agent._session = Session()
+        await agent._handle_tool_call(agent._session, tool_call())
+        agent._handle_content(types.LiveServerContent(
+            input_transcription=types.Transcription(text="sigue")))
+        await agent._handle_tool_call(agent._session, tool_call())
+
+    asyncio.run(scenario())
+    assert calls == ["get_datetime"]  # only the one after the user spoke ran
+    assert sent[0].response["error"] == live.STOPPED and "result" in sent[1].response

@@ -12,16 +12,21 @@ runs on one dedicated worker thread.
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import logging
 import os
 import re
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from kai import config
+from kai.tools import apps, flow
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +42,45 @@ _page = None
 _described: dict[int, str] = {}  # element number -> description from the last read
 _download_news: list[str] = []  # download events not yet reported to the model
 _saving: set[str] = set()  # downloads still running (they hold the browser thread)
+_last_host = ""  # host of the page last read, for the confirmation dialog
+
+# Sites where a password was typed in kai's browser, by the user or by kai: the user
+# probably has an account open there, so kai asks before typing or pressing buttons on
+# them (see account_page). Kept in a file next to the browser profile, which keeps the
+# sessions themselves.
+ACCOUNTS_FILE = "browser_accounts.json"
+LOGIN_FOLLOW_S = 90  # sites the tab moves on to this soon after a password count too
+_accounts: set[str] | None = None
+_login_until = 0.0
+_login_page = None  # the tab the password was typed in
+# Elements of a page whose click only looks or picks; the rest (buttons, menu items,
+# switches, anything with a click handler) can send, buy or delete.
+_LOOKING_ROLES = {"link", "tab", "option", "radio", "checkbox", "combobox", "searchbox",
+                  "textbox", "select", "textarea", "summary"}
+_ACTING_INPUTS = {"input:submit", "input:button", "input:image", "input:reset", "input:file"}
+# Second-level endings under which anyone can register a name, so "example.co.uk" is a
+# site of its own. Not complete: an ending missing here only makes kai ask more often.
+_TWO_PART_ENDINGS = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "com.au", "net.au", "org.au", "co.nz",
+    "co.jp", "ne.jp", "or.jp", "co.kr", "co.in", "co.za", "co.il", "com.br", "com.mx",
+    "com.ar", "com.co", "com.pe", "com.ve", "com.uy", "com.ec", "com.bo", "com.py",
+    "com.es", "org.es", "com.pt", "com.tr", "com.cn", "com.hk", "com.tw", "com.sg",
+    "com.my", "com.ph", "com.vn", "com.pl", "com.ua", "com.eg", "com.sa", "com.ng",
+}
+# Runs in every page and frame: reports the first time a password is typed there.
+_WATCH_JS = r"""
+(() => {
+  if (window.__kaiWatching) return;
+  window.__kaiWatching = true;
+  let told = false;
+  addEventListener('input', (e) => {
+    const t = (e.composedPath && e.composedPath()[0]) || e.target;
+    if (told || !t || t.tagName !== 'INPUT' || t.type !== 'password' || !t.value) return;
+    told = true;
+    try { window.__kaiSawPassword(); } catch (err) {}
+  }, true);
+})();
+"""
 
 # Marks the visible interactive elements with data-kai="n" and describes them.
 _SNAPSHOT_JS = r"""
@@ -137,9 +181,12 @@ def _launch():
     if _ctx is None:
         raise RuntimeError("Could not start a browser. " + " | ".join(errors[-3:]))
     _ctx.set_default_timeout(TIMEOUT_MS)
+    _ctx.expose_binding("__kaiSawPassword", _saw_password)
+    _ctx.add_init_script(_WATCH_JS)
     _ctx.on("page", _on_new_page)
     for page in _ctx.pages:
         page.on("download", _on_download)
+        page.on("framenavigated", _on_navigated)
     _ctx.on("close", _on_closed)
     _page = _ctx.pages[0] if _ctx.pages else _ctx.new_page()
 
@@ -148,6 +195,149 @@ def _on_new_page(page) -> None:
     global _page
     _page = page  # links that open a new tab: follow them
     page.on("download", _on_download)
+    page.on("framenavigated", _on_navigated)
+
+
+# ---- sites with an account, and the local network ----
+
+def site(url: str) -> str:
+    """The site a URL belongs to: its registrable domain ("mail.google.com" and
+    "accounts.google.com" are both "google.com"), or the address itself for an IP."""
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+    if not host or _ip(host) is not None:
+        return host
+    labels = host.split(".")
+    keep = 3 if ".".join(labels[-2:]) in _TWO_PART_ENDINGS else 2
+    return ".".join(labels[-keep:])
+
+
+def _ip(host: str):
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def is_local_address(url) -> bool:
+    """Whether a URL names this computer or the local network (a router, a printer, a
+    program listening on localhost), which a web page must not send kai to unasked.
+    By the name only: a public name that resolves to a local address is not caught."""
+    try:
+        host = (urlsplit(web_url(str(url))).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False  # not a URL kai's browser opens
+    if not host:
+        return False
+    ip = _ip(host)
+    if ip is not None:
+        return not ip.is_global
+    last = host.rsplit(".", 1)[-1]
+    if re.fullmatch(r"0x[0-9a-f]*|\d+", last):
+        return True  # an address written another way (2130706433, 0x7f.1): browsers take it
+    return "." not in host or last in ("localhost", "local", "lan", "home", "internal",
+                                       "intranet", "corp", "arpa")
+
+
+def _accounts_path() -> Path:
+    return config.config_dir() / ACCOUNTS_FILE
+
+
+def _account_sites() -> set[str]:
+    global _accounts
+    if _accounts is None:
+        try:
+            found = json.loads(_accounts_path().read_text(encoding="utf-8"))
+            _accounts = {s for s in found if isinstance(s, str)}
+        except (OSError, ValueError, TypeError):
+            _accounts = set()
+    return _accounts
+
+
+def _add_account(url: str) -> None:
+    name = site(url)
+    if not name or not url.lower().startswith(("http://", "https://")):
+        return
+    sites = _account_sites()
+    if name in sites:
+        return
+    sites.add(name)
+    log.info("A password was typed in kai's browser: %d site(s) with an account", len(sites))
+    try:
+        _accounts_path().write_text(json.dumps(sorted(sites), indent=1), encoding="utf-8")
+    except OSError as e:
+        log.warning("Can't save the sites with an account: %s", type(e).__name__)
+
+
+def _saw_password(source) -> None:
+    """A page says a password was typed in it."""
+    global _login_until, _login_page
+    _login_until = time.monotonic() + LOGIN_FOLLOW_S
+    _login_page = source.get("page")
+    for part in ("frame", "page"):
+        try:
+            _add_account(source[part].url)
+        except Exception:
+            pass  # the page is gone
+
+
+def _on_navigated(frame) -> None:
+    """Signing in often ends on another site than the one that took the password
+    (outlook.office.com after login.microsoftonline.com): it counts too. Only where the
+    same tab goes by itself: a page kai opens next (browser_open) is not part of it."""
+    try:
+        if frame.parent_frame is None and time.monotonic() < _login_until \
+                and frame.page is _login_page:
+            _add_account(frame.url)
+    except Exception:
+        pass
+
+
+def account_page(element=None, typing: bool = False) -> bool:
+    """Whether acting on the page in view needs the user's yes: it is on a site where a
+    password was typed in kai's browser, or on the local network, and the action types
+    or presses something that can send, buy or delete. When it can't be told, yes."""
+    def check():
+        global _last_host
+        if _ctx is None:
+            return False  # nothing is open: the tool has nothing to act on
+        page = _current()
+        page.title()  # a round trip: what pages reported meanwhile arrives first
+        url = page.url
+        _last_host = urlsplit(url).hostname or ""
+        if not (is_local_address(url) or site(url) in _account_sites()):
+            return False
+        return typing or _acts(element)
+    try:
+        return bool(_run(check))
+    except Exception:
+        return True
+
+
+def _acts(element) -> bool:
+    try:
+        role = _described.get(int(element), "").split(" ")[0]
+    except (TypeError, ValueError):
+        return True
+    if role.startswith("input:"):
+        return role in _ACTING_INPUTS
+    return role not in _LOOKING_ROLES
+
+
+def page_site() -> str:
+    """The site of the page in view, "" when there is none or it can't be told."""
+    try:
+        return _run(lambda: site(_current().url) if _ctx is not None else "")
+    except Exception:
+        return ""
+
+
+def where() -> str:
+    """Where a browser action would happen, for the confirmation dialog."""
+    return f"on {_last_host}" if _last_host else "in kai's browser"
 
 
 def downloads_dir() -> Path:
@@ -164,9 +354,16 @@ def _free_name(folder: Path, name: str) -> Path:
     return target
 
 
+def _safe_name(name: str) -> str:
+    """A file name a site suggested, as a plain name inside the Downloads folder."""
+    name = re.split(r"[\\/]", name or "")[-1]
+    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .")
+    return name[:150] or "download"
+
+
 def _on_download(download) -> None:
     """Playwright keeps downloads in a temporary folder: save them to Downloads."""
-    target = _free_name(downloads_dir(), download.suggested_filename or "download")
+    target = _free_name(downloads_dir(), _safe_name(download.suggested_filename))
     _download_news.append(f"Downloading {target.name} to {target.parent} (in progress).")
     log.info("Download started: %s", target.name)
     _saving.add(target.name)
@@ -176,6 +373,7 @@ def _on_download(download) -> None:
 def _save_download(download, target: Path) -> None:
     try:
         download.save_as(target)  # waits until the download has finished
+        apps.mark_downloaded(target, download.url)
         size = target.stat().st_size / 1e6
         _download_news.append(f"Download finished: {target} ({size:.1f} MB).")
         log.info("Download saved: %s (%.1f MB)", target, size)
@@ -249,10 +447,15 @@ def _snapshot(page, part: int = 1) -> str:
     else:
         position = f"scrolled {round(100 * info['scrollY'] / room)}% down"
     page.wait_for_timeout(300)  # a click that downloads reports it a moment later
+    global _last_host
+    _last_host = urlsplit(page.url).hostname or ""
+    private = is_local_address(page.url) or site(page.url) in _account_sites()
     lines = [*_take_download_news(), f"Title: {page.title()}", f"URL: {page.url}",
              f"Elements in view ({position}; use their numbers):",
              *(info["elements"] or ["(none)"]),
              f"Page text, part {part} of {parts}:", chunk or "(no text)"]
+    if private:  # kai asks before sending what it read here to another site (see flow)
+        flow.remember(_last_host, "\n".join(lines[-4:]), site(page.url))
     return "\n".join(lines)
 
 
@@ -343,7 +546,10 @@ def browser_open(url: str) -> str:
     target = web_url(url)
 
     def go():
+        global _login_until
         page = _current()
+        page.title()  # a round trip: a sign-in the pages reported meanwhile arrives first
+        _login_until = 0.0  # where kai goes now is not where that sign-in ended
         page.goto(target, wait_until="domcontentloaded")
         page.bring_to_front()
         return _snapshot(page)

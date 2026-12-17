@@ -22,11 +22,13 @@ from kai.voices import ACCENTS, AUTO, CUSTOM, VOICES
 PERMISSION_HINTS = {
     Permission.STRICT: "kai asks before opening, typing or running anything.",
     Permission.BALANCED: "kai asks before running commands or programs, closing "
-                         "programs, and typing where commands run (a terminal, Run, "
-                         "File Explorer).",
+                         "programs, typing or clicking where commands run (a terminal, a "
+                         "code editor, Run, File Explorer), and typing or pressing buttons "
+                         "on websites where you signed in.",
     Permission.TRUSTED: "kai acts on its own. It still asks before commands that look like "
-                        "they delete, uninstall or shut down, and before running programs, "
-                        "but that check can miss some: only for tasks you watch.",
+                        "they delete, uninstall or shut down, and before running programs "
+                        "or opening downloaded files, but that check can miss some: only "
+                        "for tasks you watch.",
 }
 
 
@@ -87,6 +89,11 @@ class SettingsDialog(QDialog):
                                 "kai is in the background. Music players still get the key.")
         self.headset.setChecked(self._settings["headset_button"])
 
+        self.updates = QCheckBox("Tell me when a new version of kai is out")
+        self.updates.setToolTip("When it starts, kai asks GitHub for the number of the latest "
+                                "version. It never downloads or installs anything by itself.")
+        self.updates.setChecked(self._settings["check_updates"])
+
         form = QFormLayout()
         form.setSpacing(12)
         form.addRow("Microphone", self.microphone)
@@ -96,6 +103,7 @@ class SettingsDialog(QDialog):
         form.addRow("Permissions", self.permissions)
         form.addRow("", self.permission_hint)
         form.addRow("", self.headset)
+        form.addRow("", self.updates)
         form.addRow("", self.detailed_logs)
         form.addRow("", self.record)
 
@@ -158,6 +166,7 @@ class SettingsDialog(QDialog):
             detailed_logs=self.detailed_logs.isChecked(),
             record_conversation=self.record.isChecked(),
             headset_button=self.headset.isChecked(),
+            check_updates=self.updates.isChecked(),
         )
         config.save_settings(self._settings)
         self.accept()

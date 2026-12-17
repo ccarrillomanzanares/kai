@@ -4,9 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kai"
-version = "0.4.0"
+version = "0.5.0"
 description = "A minimalist voice AI agent that helps you manage your computer, powered by Gemini Live."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "google-genai>=2.30",
@@ -34,3 +36,7 @@ packages = ["src/kai"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+
+[tool.uv]
+# The systems kai is built for: keeps requirements.lock free of macOS-only packages.
+environments = ["sys_platform == 'win32'", "sys_platform == 'linux'"]

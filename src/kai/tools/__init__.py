@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from google.genai import types
 
-from kai.tools import apps, browser, desktop, files, overlay, screen, shell, system, uia
+from kai.tools import apps, browser, desktop, files, flow, overlay, screen, shell, system, uia
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +107,11 @@ def _params(required: list[str] | None = None, **props: tuple[str, str]) -> dict
 
 OS_NAME = system.os_name()
 
+
+def _open_title(url: str) -> str:
+    return ("Open a page on this computer or your local network"
+            if browser.is_local_address(url) else "Open a web page")
+
 TOOLS: dict[str, Tool] = {
     t.name: t
     for t in [
@@ -134,7 +139,7 @@ TOOLS: dict[str, Tool] = {
         # ---- safe ----
         Tool("open_url", "Open a web page in the user's default browser.",
              _params(["url"], url=("string", "Absolute http(s) URL.")),
-             system.open_url, Risk.SAFE),
+             system.open_url, Risk.SAFE, confirm_text=lambda url: (_open_title(url), url)),
         Tool("open_app",
              "Launch an installed application by name, including Microsoft Store apps on "
              "Windows. App names are usually in the system's language (e.g. 'Calculadora').",
@@ -145,7 +150,9 @@ TOOLS: dict[str, Tool] = {
              _params(["path"], path=("string", "File or folder path, ~ allowed.")),
              apps.open_path, Risk.SAFE,
              confirm_text=lambda path: (
-                 ("Run a program or script" if apps.is_runnable(path) else "Open a file"),
+                 ("Run a program or script" if apps.is_runnable(path)
+                  else "Open a file downloaded from the Internet" if apps.is_download(path)
+                  else "Open a file"),
                  path)),
         Tool("look_at_screen",
              "Take a screenshot so you can see the screen (or one window) as an image. Use it "
@@ -196,8 +203,7 @@ TOOLS: dict[str, Tool] = {
                      double=("boolean", "True for a double-click.")),
              screen.click, Risk.CONTROL,
              confirm_text=lambda x, y, button="left", double=False: (
-                 "Click on the screen", f"{'Double-click' if double else button + ' click'} "
-                 f"at {x:g}, {y:g} of the last screenshot")),
+                 "Click on the screen", screen.describe_click(x, y, button, double))),
         Tool("scroll",
              "Scroll the mouse wheel, optionally over a point of the last screenshot (0-1000).",
              _params(["direction"], direction=("string", "'down' or 'up'."),
@@ -228,7 +234,8 @@ TOOLS: dict[str, Tool] = {
              "title, URL, the numbered links/buttons/fields in view and the page text.",
              _params(["url"], url=("string", "URL; for searches use e.g. "
                                     "'https://duckduckgo.com/?q=…' or 'https://www.google.com/search?q=…'.")),
-             browser.browser_open, Risk.SAFE),
+             browser.browser_open, Risk.SAFE,
+             confirm_text=lambda url: (_open_title(url), url)),
         Tool("browser_read",
              "Read kai's browser page again: numbered elements in view and the page text. "
              "Long pages come in parts; pass part=2, 3… to read on.",
@@ -238,7 +245,8 @@ TOOLS: dict[str, Tool] = {
              "by its number. Returns the updated page.",
              _params(["element"], element=("integer", "Element number from the last read.")),
              browser.browser_click, Risk.CONTROL,
-             confirm_text=lambda element: ("Click in kai's browser", browser.describe(element))),
+             confirm_text=lambda element: (
+                 f"Click in kai's browser, {browser.where()}", browser.describe(element))),
         Tool("browser_type",
              "Type into a field of kai's browser page by its number (replaces its content). "
              "submit=true presses Enter afterwards, e.g. to search.",
@@ -247,7 +255,8 @@ TOOLS: dict[str, Tool] = {
                      submit=("boolean", "Press Enter after typing.")),
              browser.browser_type, Risk.CONTROL,
              confirm_text=lambda element, text, submit=False: (
-                 f"Type in kai's browser ({browser.describe(element)})", text)),
+                 f"Type in kai's browser, {browser.where()} ({browser.describe(element)})",
+                 text)),
         Tool("browser_scroll", "Scroll kai's browser page down or up and read what comes into view.",
              _params(["direction"], direction=("string", "'down' or 'up'.")),
              browser.browser_scroll, Risk.READ),
@@ -316,14 +325,39 @@ def is_ui_action(name: str) -> bool:
     return tool is not None and tool.ui_action
 
 
+# What these return is the user's own: kai asks before sending it to a website (see flow).
+_PRIVATE_READS = {"read_window": "a window", "run_command": "a command's output",
+                  "list_directory": "a list of your files", "search_files": "a list of your files"}
+
+
+def leak(tool: Tool, args: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Whether this call would send a website a text kai read in a private place: a site
+    where the user is signed in, a window, a command's output. Returns (the site it
+    would go to, the place it was read in, the text) or None."""
+    try:
+        if tool.name in ("browser_open", "open_url"):
+            url = browser.web_url(str(args.get("url", "")))
+            to, text = browser.site(url), flow.url_payload(url)
+        elif tool.name == "browser_type":
+            to, text = browser.page_site(), str(args.get("text", ""))
+        else:
+            return None
+    except ValueError:
+        return None  # not a web address: the tool refuses it
+    found = flow.carried(text, to)
+    return (to or "a website", *found) if found else None
+
+
 def needs_confirmation(tool: Tool, args: dict[str, Any], level: Permission) -> bool:
     if tool.risk is Risk.READ or tool.ui_action:
         return False
     # Asked at every level: destructive commands, opening a program or script (that is
-    # running it), and destructive text typed where it would run as a command.
+    # running it) or a file downloaded from the Internet, and destructive text typed
+    # where it would run as a command.
     if tool.name == "run_command" and is_destructive(args.get("command", "")):
         return True
-    if tool.name == "open_path" and apps.is_runnable(args.get("path", "")):
+    if tool.name == "open_path" and (apps.is_runnable(args.get("path", ""))
+                                     or apps.is_download(args.get("path", ""))):
         return True
     if tool.name == "type_text" and is_destructive(args.get("text", ""), typed=True) \
             and desktop.runs_commands(args.get("window")):
@@ -341,6 +375,19 @@ def needs_confirmation(tool: Tool, args: dict[str, Any], level: Permission) -> b
             # The window read_window last read: a field and OK in the Run dialog, or
             # Explorer's address bar, run commands as well as typing does.
             return desktop.runs_commands(uia.last_window() or None)
+        if leak(tool, args):
+            return True
+        if tool.name in ("browser_open", "open_url"):
+            # A page must not send kai to the router or to a program on this computer.
+            return browser.is_local_address(args.get("url", ""))
+        if tool.name in ("browser_type", "browser_click"):
+            # On a site where the user has an account, typing and buttons can send,
+            # buy or delete in their name.
+            return browser.account_page(args.get("element"), typing=tool.name == "browser_type")
+        if tool.name == "click":
+            # Judged by the window under the point: a double click on a file in a file
+            # manager or on the desktop runs it, as open_path would.
+            return screen.lands_where_commands_run(args.get("x"), args.get("y"))
     return False
 
 
@@ -357,12 +404,18 @@ def call(name: str, args: dict[str, Any] | None, confirm: Confirm | None = None,
                 title, detail = tool.confirm_text(**args)
             else:
                 title, detail = name.replace("_", " ").capitalize(), ", ".join(map(str, args.values()))
+            if found := leak(tool, args):
+                to, place, text = found
+                title = f"Send {to} something kai read in {place}"
+                detail += f"\n\nIt carries this, which kai read in {place}:\n{text}"
             if confirm is None or not confirm(title, detail):
                 log.info("Tool %s: declined by the user", name)
                 return {"error": DECLINED}
         if name in ON_THE_DESKTOP:
             overlay.step_aside()
         result = tool.func(**args)
+        if name in _PRIVATE_READS:
+            flow.remember(_PRIVATE_READS[name], result)
         if isinstance(result, screen.Image):
             return {"result": result.text, IMAGE_KEY: result.jpeg}
         if isinstance(result, bytes):  # a bare JPEG

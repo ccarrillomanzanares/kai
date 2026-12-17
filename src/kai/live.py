@@ -47,6 +47,10 @@ def _is_quota_problem(exc: Exception) -> bool:
 
 LONG_RUN = 8  # tool calls without speaking before kai is nudged to check in with the user
 MAX_SILENT_RUN = 16  # ...and before further tool calls are refused until it speaks
+STOPPED = ("Not done: the user pressed stop. Take no more actions; say you have stopped "
+           "and wait for the user to tell you what to do.")
+STOP_NOTE = ("[kai, not the user: the user pressed the stop key. Stop what you were doing "
+             "and take no more actions. Say in a few words that you have stopped, and wait.]")
 
 SYSTEM_PROMPT = """\
 You are kai, a calm and concise voice assistant that helps the user manage their computer.
@@ -131,13 +135,18 @@ About the kai app itself, so you can help the user with it:
   while speaking. Clicking the line opens the conversation and a text field to type. The bar can be dragged anywhere. A tray icon shows or hides kai.
 - The ● button on the left of the bar mutes or unmutes the microphone.
 - Without headphones kai does not listen while it speaks; with headphones works best.
-- The ⋯ menu (right end of the bar) has "Settings…", "Change API key…", "Send diagnostics…" and
-  "Quit". In Settings the user picks one of 30 voices, an accent (e.g. Spanish from Spain,
-  Mexico or Argentina; changing voice or accent restarts the conversation) and a permission
-  level: "Ask for everything", "Ask before risky actions" (default: commands, closing
-  programs, typing in terminals and running programs) or "Only ask before destructive
-  commands". Commands that look like they delete, uninstall or shut down, and opening a
-  program or script, always ask; that check can miss some commands.
+- To stop you at once the user presses Esc twice quickly while you are acting, or picks
+  "Stop what kai is doing" in the ⋯ menu: you then take no action until they speak or type.
+- The ⋯ menu (right end of the bar) has "Stop what kai is doing", "Settings…",
+  "Change API key…", "Send diagnostics…" and "Quit". In Settings the user picks one of
+  30 voices, an accent (e.g. Spanish from Spain, Mexico or Argentina; changing voice or
+  accent restarts the conversation) and a permission level: "Ask for everything", "Ask before risky actions" (default: commands, closing
+  programs, typing and clicking in terminals, code editors and file managers, and
+  running programs) or "Only ask before destructive commands". Commands that look like
+  they delete, uninstall or shut down, and opening a program, a script or a file
+  downloaded from the Internet, always ask; that check can miss some commands. At the
+  first two levels kai also asks before sending a website a text it read on a site where
+  the user is signed in, in a window or in a command's output.
   The window can be moved by dragging it. While kai works in other apps it folds its
   conversation panel (it comes back when kai talks), is left out of screenshots and
   moves away if a click would land on it.
@@ -150,6 +159,8 @@ About the kai app itself, so you can help the user with it:
   For debugging, the user can turn on "Record conversations for diagnostics" in Settings; the
   recording stays on the computer and is only sent if the user ticks it in the diagnostics
   window. Turning the option off deletes it.
+- When a newer version of kai is out, the ⋯ menu shows "Get kai X.Y.Z…", which opens the
+  download page; kai never updates by itself. Settings can turn that check off.
 - If the user reports a problem with kai, offer to open the diagnostics window with the
   open_diagnostics tool. It shows the report and only uploads it if the user clicks Send.
   The user then gets a short reference to share with the developer.
@@ -246,6 +257,7 @@ class LiveAgent(QObject):
         self._turn = _Turn()
         self._user_spoke_at: float | None = None  # last user words, across tool turns
         self._silent_tools = 0  # tool calls since kai or the user last spoke
+        self._halted = False  # the user pressed stop: no tools until they speak or type
 
     # ---- public API (call from the UI thread) ----
 
@@ -281,6 +293,7 @@ class LiveAgent(QObject):
         except RuntimeError:  # the loop just ended
             return False
         transcript.typed(text)
+        self._halted = False
         self._turn.user_chars += len(text)
         self._user_spoke_at = time.monotonic()
         return True
@@ -294,6 +307,22 @@ class LiveAgent(QObject):
         log.info("Permission level: %s", level.value)
         self._permission = level
 
+    def halt(self) -> None:
+        """The user's stop: kai goes quiet, what waits for a yes is declined and no tool
+        runs until the user speaks or types again. A tool already running finishes."""
+        log.info("Stopped by the user (%d confirmation(s) pending)", len(self._confirmations))
+        self._halted = True
+        for event, _ in list(self._confirmations.values()):
+            event.set()  # no answer recorded: declined
+        self._speaker.clear()
+        transcript.note("stopped by the user")
+        loop, session = self._loop, self._session
+        if loop and session:
+            try:  # cuts short what kai was saying or about to do
+                asyncio.run_coroutine_threadsafe(session.send_realtime_input(text=STOP_NOTE), loop)
+            except RuntimeError:
+                pass  # the loop just ended
+
     def resolve_confirmation(self, request_id: int, approved: bool) -> None:
         if entry := self._confirmations.get(request_id):
             entry[1].append(approved)
@@ -303,6 +332,8 @@ class LiveAgent(QObject):
 
     def _confirm(self, title: str, detail: str) -> bool:
         """Ask the UI to approve a sensitive action and wait for the answer."""
+        if self._halted:
+            return False
         request_id = next(self._confirm_ids)
         event, answer = threading.Event(), []
         self._confirmations[request_id] = (event, answer)
@@ -311,7 +342,8 @@ class LiveAgent(QObject):
         try:
             self.confirm_requested.emit(request_id, title, detail)
             answered = event.wait(CONFIRM_TIMEOUT)
-            approved = answered and bool(answer) and answer[0] and not self._stopping
+            approved = (answered and bool(answer) and answer[0] and not self._stopping
+                        and not self._halted)
             log.info("Confirmation #%d %s after %.1fs", request_id,
                      "approved" if approved else ("declined" if answered else "timed out"),
                      time.monotonic() - started)
@@ -712,6 +744,7 @@ class LiveAgent(QObject):
             self.user_said.emit(sc.input_transcription.text)
             transcript.said("user", sc.input_transcription.text)
             self._silent_tools = 0
+            self._halted = False
             self._set_state(State.THINKING)
         if sc.output_transcription and sc.output_transcription.text:
             turn.kai_chars += len(sc.output_transcription.text)
@@ -748,6 +781,11 @@ class LiveAgent(QObject):
 
     async def _run_tool(self, fc: types.FunctionCall) -> types.FunctionResponse:
         args = dict(fc.args or {})
+        if self._halted:
+            log.info("Tool %s refused: the user pressed stop", fc.name)
+            result = {"error": STOPPED}
+            transcript.tool(fc.name, args, result)
+            return types.FunctionResponse(id=fc.id, name=fc.name, response=result)
         if self._silent_tools >= MAX_SILENT_RUN:
             log.info("Tool %s refused: %d tool calls without speaking", fc.name,
                      self._silent_tools)

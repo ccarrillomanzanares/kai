@@ -10,8 +10,9 @@ import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QSystemTrayIcon
 
-from kai import __version__, config, diag, logs, transcript, voices
+from kai import __version__, config, diag, logs, transcript, updates, voices
 from kai.headset import HeadsetButton
+from kai.stopkey import StopKey
 from kai.tools import browser
 from kai.tools import Permission
 from kai.ui.aside import Aside
@@ -39,6 +40,9 @@ class Controller:
         self.headset = HeadsetButton()
         self.headset.pressed.connect(lambda: window.mic_btn.toggle())
         self.headset.set_enabled(config.load_settings()["headset_button"])
+        self.stopkey = StopKey()
+        self.stopkey.triggered.connect(self.stop_actions)
+        window.stop_requested.connect(self.stop_actions)
 
     def start_agent(self) -> None:
         from kai.live import LiveAgent
@@ -63,6 +67,7 @@ class Controller:
         a.error.connect(self.window.show_notice)
         a.fatal_error.connect(self._on_fatal)
         a.ui_action.connect(self._on_ui_action)
+        a.tool_used.connect(self.stopkey.arm)  # Esc twice stops kai meanwhile
         a.confirm_requested.connect(lambda rid, title, detail: self._on_confirm_requested(a, rid, title, detail))
         a.confirm_closed.connect(self._close_confirmation)
         a.set_mic_enabled(self.window.mic_btn.isChecked())
@@ -79,6 +84,12 @@ class Controller:
                 # Its confirmations are cancelled: an Allow there would do nothing.
                 for request_id in list(self._confirm_dialogs):
                     self._close_confirmation(request_id)
+
+    def stop_actions(self) -> None:
+        """The stop key or menu: kai stops acting until the user speaks or types again."""
+        if self.agent:
+            self.agent.halt()
+            self.window.show_notice("Stopped. Tell kai what to do next.")
 
     def change_key(self) -> bool:
         dialog = OnboardingDialog(self.window)
@@ -211,12 +222,18 @@ def main() -> int:
     window.quit_requested.connect(app.quit)
     app.aboutToQuit.connect(controller.stop_agent)
     app.aboutToQuit.connect(controller.headset.stop)
+    app.aboutToQuit.connect(controller.stopkey.stop)
     app.aboutToQuit.connect(browser.shutdown)  # close kai's browser window too
     if QSystemTrayIcon.isSystemTrayAvailable():
         tray = Tray(window)
         tray.show()
     window.show()
     controller.aside.exclude_from_capture()
+
+    if settings["check_updates"]:
+        update_check = updates.UpdateCheck()
+        update_check.found.connect(window.offer_update)  # queued to the UI thread
+        update_check.start()
 
     if config.get_api_key():
         controller.start_agent()

@@ -39,6 +39,7 @@ class Tray(QSystemTrayIcon):
         self.setToolTip("kai")
         menu = QMenu()
         self._toggle = menu.addAction("Hide kai", self.toggle_window)
+        menu.addAction("Stop what kai is doing", window.stop_requested.emit)
         menu.addAction("Settings…", window.settings_requested.emit)
         menu.addAction("Send diagnostics…", window.diagnostics_requested.emit)
         menu.addSeparator()

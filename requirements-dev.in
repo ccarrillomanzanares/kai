@@ -1,0 +1,7 @@
+# What building and testing kai needs besides kai's own dependencies (requirements.txt).
+# After changing this file or pyproject.toml, see "Dependencies" in the README.
+-c requirements.txt
+pytest>=8
+pyinstaller>=6
+# Reading windows on Linux (AT-SPI). 3.51+ needs a newer GLib than Ubuntu 22.04 has.
+PyGObject<3.51; sys_platform == 'linux'

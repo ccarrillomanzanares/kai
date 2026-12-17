@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import QPoint, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath
+from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, Signal
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QGuiApplication, QPainter,
+                           QPainterPath)
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from kai.ui.lightline import LightLine
+from kai.updates import RELEASES_PAGE
 from kai.ui.theme import BG, MUTED, TEXT
 
 STATE_LABELS = {
@@ -44,6 +46,7 @@ class MainWindow(QWidget):
     change_key_requested = Signal()
     diagnostics_requested = Signal()
     settings_requested = Signal()
+    stop_requested = Signal()
     quit_requested = Signal()
 
     def __init__(self):
@@ -83,12 +86,16 @@ class MainWindow(QWidget):
         self.menu_btn = QToolButton(text="⋯", objectName="barButton")
         self.menu_btn.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(self)
+        menu.addAction("Stop what kai is doing", self.stop_requested.emit)
+        menu.addSeparator()
         menu.addAction("Settings…", self.settings_requested.emit)
         menu.addAction("Change API key…", self.change_key_requested.emit)
         menu.addAction("Send diagnostics…", self.diagnostics_requested.emit)
         menu.addSeparator()
         menu.addAction("Quit kai", self.quit_requested.emit)
         self.menu_btn.setMenu(menu)
+        self._menu = menu
+        self._update_action = None
 
         bar = QHBoxLayout()
         bar.setContentsMargins(10, 0, 6, 0)
@@ -172,6 +179,17 @@ class MainWindow(QWidget):
         cursor.insertHtml(f'<span style="color:{color}">{html.escape(text)}</span>')
         self.transcript.setTextCursor(cursor)
         self.transcript.ensureCursorVisible()
+
+    def offer_update(self, version: str) -> None:
+        """A newer kai is out: a menu entry opens its download page in the user's browser."""
+        if self._update_action is not None:
+            return
+        self._update_action = QAction(f"Get kai {version}…", self._menu)
+        self._update_action.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_PAGE)))
+        first = self._menu.actions()[0]
+        self._menu.insertAction(first, self._update_action)
+        self._menu.insertSeparator(first)
+        self.show_notice(f"kai {version} is available: get it from the ⋯ menu.")
 
     def show_notice(self, text: str) -> None:
         self.status.setText(text)

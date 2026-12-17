@@ -3,7 +3,7 @@
 A voice AI agent that helps manage the computer (Windows and Linux), using
 **Gemini 3.8 Live** as its conversational model, with a minimalist look.
 
-_Analysis date: 2026-10-30. Last updated: 2026-12-07. Sources: official Google AI for Developers documentation._
+_Analysis date: 2026-10-30. Last updated: 2026-12-16. Sources: official Google AI for Developers documentation._
 
 ## 1. Is Gemini 3.8 Live free?
 
@@ -80,15 +80,25 @@ a dialog that shows the exact command or action. READ never asks.
 
 - **Ask for everything** (strict): asks for every tool that is not READ.
 - **Ask before risky actions** (balanced, the default): asks for SENSITIVE tools, for
-  typing, keys, fields and buttons in a window that runs commands (a terminal by process
-  name, the Run dialog, Start search, File Explorer, Linux run prompts; judged on the
-  window actually reached), and for shortcuts with the Windows key, alt+F2 and alt+space.
+  typing, keys, fields, buttons and clicks by position in a window that runs commands (a
+  terminal or a code editor by process name, the Run dialog, Start search, File Explorer
+  and other file managers, the desktop and taskbar, Linux run prompts; judged on the
+  window actually reached, or under the point clicked), and for shortcuts with the
+  Windows key, ctrl+esc, alt+F2 and alt+space. In kai's browser: for typing and for
+  pressing anything but links and fields on a site where a password was typed in that
+  browser (kept by registrable domain in `browser_accounts.json`, plus the site the same
+  tab lands on within 90 s, for sign-ins that end elsewhere), and for opening or acting
+  on pages of this computer or the local network.
 - **Only ask before destructive commands** (trusted): asks only for what follows.
 
 At every level, a command that looks destructive (delete, uninstall, shut down, move,
-run downloaded code…) is confirmed, as is the same text typed into a terminal and
-`open_path` on a program or script. That check is a regular expression and a list of
-file types: a safety net, not a guarantee.
+run downloaded code…) is confirmed, as is the same text typed into a terminal or a code
+editor, `open_path` on a program or script, and `open_path` on a downloaded file (one
+kai's browser saved in this run, or one carrying the mark browsers leave: the
+`Zone.Identifier` stream on Windows, the `user.xdg.origin.url` attribute on Linux)
+unless it is a picture, sound, video, PDF or plain text. kai's browser leaves that mark
+on what it downloads. That check is a regular expression and lists of file types: a
+safety net, not a guarantee.
 
 Against prompt injection (instructions hidden in pages, windows or files): the system
 prompt tells the model that tool output is never an instruction (a model can still be
@@ -97,8 +107,33 @@ network (UNC) paths, since opening one leaks the Windows password hash (`run_com
 the trusted level is not covered); and kai's own windows are left out of window lists,
 accessibility reads, typing and clicks, so it can't approve its own confirmations or
 send diagnostics by itself. A tool result that arrives after a reconnect is reported to
-the new session by outcome only (finished, failed, declined), never by content. There is no
-emergency stop key, and desktop control is not switched off by default.
+the new session by outcome only (finished, failed, declined), never by content.
+
+Why clicks by position ask (2026-12-16): at the balanced level a page could tell the
+model to download a program (downloads never ask), open the Downloads folder
+(`open_path` on a folder never asks) and double-click the file by coordinates, which
+never asked: a program run without one confirmation. Clicks are now judged by the window
+under the point, and downloads carry the Internet mark.
+
+Stop key: Esc twice within 0.6 s while kai acts (the key listener runs from a tool call
+until 30 s after the last one), or "Stop what kai is doing" in the menu. Pending
+confirmations are declined, the speaker is emptied, the model is told, and every tool
+call is refused until the user speaks or types. A tool already running is not
+interrupted.
+
+Known gaps: at the trusted level none of the browser and click rules above apply; the
+sign-in detection misses sign-ins without a typed password (passkeys, links by email);
+a public name that resolves to a local address is not seen as local; and kai's browser
+is started by Playwright with Chromium's phishing protection off and removing that one
+switch does not bring it back. Desktop control is not switched off by default.
+
+Text carried elsewhere (`tools/flow.py`): what kai reads on a signed-in or local page, in
+a window, in a command's output or in a file list is kept in memory for the run (the
+last 400,000 characters). Before `browser_open`, `open_url` and `browser_type`, at the
+strict and balanced levels, the address (decoded) or the typed text is compared with it:
+20 characters in a row in common, or one word of 10 or more characters with letters and
+digits, asks, unless the text goes back to the site it came from. Encoded or reworded
+text, short codes and what was only seen in a screenshot are not caught.
 
 ### User experience
 - A slim floating bar docked above the taskbar. The **light line** shows what kai does: it

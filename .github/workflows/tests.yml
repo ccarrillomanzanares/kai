@@ -1,0 +1,65 @@
+# Run the tests on every push and every pull request, on Windows and Linux,
+# and check kai's dependencies against the list of known vulnerabilities (also weekly:
+# new ones are found in versions that have not changed).
+name: Tests
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: System libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libportaudio2 gir1.2-atspi-2.0 libgirepository1.0-dev libcairo2-dev pkg-config \
+            xvfb libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+            libxcb-shape0 libxcb-randr0 libxcb-render-util0 libxcb-image0 libxcb-xinerama0 \
+            x11-xserver-utils
+      - name: Install dependencies
+        # Exactly the versions in the requirements files, each checked against its hash.
+        run: |
+          pip install --require-hashes -r requirements.txt
+          pip install --require-hashes -r requirements-dev.txt
+          pip install --no-deps -e .
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        run: pytest -q
+      - name: Tests (Linux)
+        if: runner.os == 'Linux'
+        # Under a display: pynput and pywinctl cannot be imported without one.
+        run: xvfb-run -a pytest -q
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Known vulnerabilities in the dependencies
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt --disable-pip --require-hashes

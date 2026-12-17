@@ -34,6 +34,20 @@ _TERMINAL_APPS = {
 _LAUNCHER_APPS = {"searchhost", "searchapp", "startmenuexperiencehost", "explorer",
                   "krunner", "xfce4-appfinder", "albert", "ulauncher", "rofi", "dmenu",
                   "synapse", "gnome-shell"}
+# File managers: enter or a double click on a file there opens it, programs included.
+_FILE_MANAGERS = {"nautilus", "org.gnome.nautilus", "nemo", "nemo-desktop", "caja", "thunar",
+                  "dolphin", "pcmanfm", "pcmanfm-qt", "xfdesktop", "spacefm", "doublecmd",
+                  "totalcmd", "totalcmd64", "files"}
+# Code editors: they have a terminal inside, and run the file being edited at one key.
+# (JetBrains editors on Linux run as "java" and are not recognised.)
+_CODE_APPS = {
+    "code", "code - insiders", "codium", "vscodium", "cursor", "windsurf", "positron", "zed",
+    "devenv", "sublime_text", "fleet", "idea", "idea64", "pycharm", "pycharm64", "webstorm",
+    "webstorm64", "phpstorm", "phpstorm64", "clion", "clion64", "goland", "goland64", "rider",
+    "rider64", "rubymine", "rubymine64", "rustrover", "rustrover64", "datagrip", "datagrip64",
+    "studio64", "eclipse", "netbeans64", "qtcreator", "kate", "gnome-builder", "emacs",
+    "gvim", "nvim-qt", "neovide", "rstudio", "spyder",
+}
 _LAUNCHER_TITLES = {"run", "ejecutar", "executar", "exécuter", "ausführen", "esegui",
                     "uitvoeren", "create new task", "crear nueva tarea"}
 # Windows of kai itself, for when a window's process can't be read.
@@ -220,40 +234,64 @@ def target_title(window: str | None) -> str:
 
 
 def runs_commands(window: str | None) -> bool:
-    """Whether text or keys sent to this window could run commands: a terminal, the Run
-    dialog or the Start search. Judged on the window actually reached, not on the name
-    the model gave, since names match loosely and terminals retitle themselves."""
+    """Whether text or keys sent to this window could run commands: a terminal, a code
+    editor, a file manager, the Run dialog or the Start search. Judged on the window
+    actually reached, not on the name the model gave, since names match loosely and
+    terminals retitle themselves."""
     if is_terminal(window):
         return True
     try:
         w = target(window)
     except Exception:
         return False  # no such window: the tool fails before typing anything
+    return _window_runs_commands(w)
+
+
+def _window_runs_commands(w) -> bool:
     if w is None:
-        return True  # can't tell where the keys go
+        return True  # can't tell where the input goes
     title = (w.title or "").strip()
     app = _app(w)
-    if app in _TERMINAL_APPS or app in _LAUNCHER_APPS or title.lower() in _LAUNCHER_TITLES:
+    if title.lower() in _LAUNCHER_TITLES or any(
+            app in known for known in (_TERMINAL_APPS, _LAUNCHER_APPS, _FILE_MANAGERS,
+                                       _CODE_APPS)):
         return True
     # The title only when the program is unknown: a browser tab named "PowerShell docs"
     # is not a terminal.
     return not app and is_terminal(title)
 
 
+def window_at(px: int, py: int):
+    """The window at a screen point, or None when there is none or it can't be told."""
+    try:
+        return _pywinctl().getTopWindowAt(px, py)
+    except Exception:
+        return None
+
+
+def point_runs_commands(px: int, py: int) -> bool:
+    """Whether a click at this screen point lands where clicks run things: a file manager
+    or the desktop (a double click opens a program), a terminal (a right click pastes),
+    a code editor, the taskbar and Start. Also when the window there can't be told."""
+    w = window_at(px, py)
+    if w is not None and is_own(w):
+        return True  # kai's bar moves away before the click: what is under it is unknown
+    return _window_runs_commands(w)
+
+
 def uses_system_key(keys: str) -> bool:
     """Whether a shortcut reaches system places that run commands whatever window has the
-    focus: the Windows/Super key (Start, Run), alt+f2 and alt+space (Linux run prompts)."""
+    focus: the Windows/Super key and ctrl+esc (Start, Run), alt+f2 and alt+space (Linux
+    run prompts)."""
     names = {_KEY_ALIASES.get(k, k) for k in re.split(r"\s*\+\s*", keys.strip().lower())}
     return bool(names & {"cmd", "cmd_l", "cmd_r"}) or (
-        "alt" in names and bool(names & {"f2", "space"}))
+        "alt" in names and bool(names & {"f2", "space"})) or (
+        "esc" in names and bool(names & {"ctrl", "ctrl_l", "ctrl_r"}))
 
 
 def own_window_at(px: int, py: int) -> str | None:
     """Title of a kai window (other than the bar, which moves away) at a screen point."""
-    try:
-        w = _pywinctl().getTopWindowAt(px, py)
-    except Exception:
-        return None
+    w = window_at(px, py)
     if w is not None and is_own(w) and (w.title or "") != "kai":
         return w.title or "kai"
     return None
@@ -289,8 +327,9 @@ def press_keys(keys: str, window: str | None = None) -> str:
 
     combo = _parse_keys(keys)
     target = _ensure_target(window)
-    from kai import headset
+    from kai import headset, stopkey
     headset.ignore_own_press()  # don't let kai's own media keys toggle the microphone
+    stopkey.ignore_own_press()  # nor its own Esc count as the user's stop key
     kb = Controller()
     for k in combo:
         kb.press(k)

@@ -33,9 +33,21 @@ _RUNNABLE = {
     ".msix", ".appinstaller", ".sh", ".bash", ".zsh", ".run", ".bin", ".desktop",
     ".appimage", ".py", ".pyw", ".pl", ".rb", ".command", ".app", ".deb", ".rpm",
     ".chm", ".jnlp", ".xll", ".diagcab", ".iso", ".img", ".vhd", ".vhdx",
+    ".wsc", ".sct", ".inf", ".msu", ".vsix", ".xbap", ".gadget", ".ps1xml", ".psd1", ".psc1",
+    ".wsb", ".dmg", ".pkg", ".snap", ".flatpakref",
     # These make Windows reach a network location, like a UNC path.
-    ".search-ms", ".searchconnector-ms", ".scf",
+    ".search-ms", ".searchconnector-ms", ".scf", ".rdp", ".website", ".theme", ".themepack",
+    ".deskthemepack",
 }
+# Downloaded files of these types open without asking: pictures, sound, video and plain
+# text, which the programs that open them only show or play.
+_PLAIN = {
+    ".txt", ".md", ".log", ".pdf", ".epub", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+    ".tif", ".tiff", ".heic", ".avif", ".mp3", ".wav", ".flac", ".ogg", ".opus", ".m4a",
+    ".mp4", ".m4v", ".mkv", ".mov", ".avi", ".webm",
+}
+ORIGIN_XATTR = "user.xdg.origin.url"  # what browsers on Linux set on a download
+_downloaded: set[Path] = set()  # files kai's browser saved in this run
 
 
 def is_network_path(path: str) -> bool:
@@ -78,6 +90,53 @@ def _is_program(path: Path) -> bool:
     except OSError:
         return True
     return head.startswith((b"\x7fELF", b"#!"))
+
+
+def mark_downloaded(path: Path, url: str = "") -> None:
+    """Mark a file kai's browser saved as come from the Internet, the way browsers do:
+    Windows then warns before running it, and kai asks before opening it."""
+    try:
+        _downloaded.add(path.resolve())
+    except OSError:
+        pass
+    url = url if url.lower().startswith(("http://", "https://")) else ""
+    url = "".join(c for c in url if c.isprintable())[:2000]
+    try:
+        if sys.platform == "win32":
+            # The "Zone.Identifier" stream of the file; zone 3 is the Internet.
+            with open(f"{path}:Zone.Identifier", "w", encoding="utf-8", newline="\r\n") as f:
+                f.write("[ZoneTransfer]\nZoneId=3\n" + (f"HostUrl={url}\n" if url else ""))
+        elif hasattr(os, "setxattr"):
+            os.setxattr(path, ORIGIN_XATTR, (url or "about:internet").encode())
+    except OSError:
+        pass  # a drive that can't hold the mark (FAT, some network drives)
+
+
+def _has_internet_mark(target: Path) -> bool:
+    try:
+        if sys.platform == "win32":
+            with open(f"{target}:Zone.Identifier", encoding="utf-8", errors="replace") as f:
+                zone = [line.partition("=")[2].strip() for line in f.read(4000).splitlines()
+                        if line.lower().startswith("zoneid=")]
+            return bool(zone) and zone[0] in ("3", "4")
+        if hasattr(os, "getxattr"):
+            return bool(os.getxattr(target, ORIGIN_XATTR))
+    except OSError:
+        pass  # no mark
+    return False
+
+
+def is_download(path: str) -> bool:
+    """Whether opening this file means opening something from the Internet that could do
+    more than show itself: a file kai's browser saved in this run or any browser marked
+    as downloaded, unless it is a picture, sound, video or plain text."""
+    try:
+        target = resolve(path)
+    except (PermissionError, OSError, ValueError):
+        return False  # open_path refuses it
+    if not target.is_file() or target.suffix.lower() in _PLAIN:
+        return False
+    return target in _downloaded or _has_internet_mark(target)
 
 
 def open_path(path: str) -> str:

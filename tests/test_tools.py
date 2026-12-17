@@ -227,3 +227,87 @@ def test_renamed_window_is_pointed_out(monkeypatch):
     wins[0].title = "Windows PowerShell"
     with pytest.raises(LookupError, match="now titled 'Windows PowerShell'"):
         desktop._find_window("claude")
+
+
+def test_only_a_later_plain_version_counts_as_an_update():
+    from kai import updates
+
+    assert updates.is_newer("v0.5.1", "0.5.0") and updates.is_newer("0.10.0", "0.9.9")
+    assert not updates.is_newer("0.5.0", "0.5.0") and not updates.is_newer("0.4.9", "0.5.0")
+    # The answer comes from the network: anything else is not a version.
+    for odd in ("", "latest", "9.9.9; rm -rf ~", "1.2", "v1.2.3-beta", "<b>9.9.9</b>"):
+        assert not updates.is_newer(odd, "0.5.0")
+
+
+def test_the_update_offer_adds_one_menu_entry():
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from kai.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    window = MainWindow()
+    before = len(window._menu.actions())
+    window.offer_update("9.9.9")
+    window.offer_update("9.9.9")
+    texts = [a.text() for a in window._menu.actions()]
+    assert texts[0] == "Get kai 9.9.9…" and len(texts) == before + 2  # the entry and a line
+    assert "Stop what kai is doing" in texts
+
+
+def test_esc_twice_quickly_is_the_stop_key(monkeypatch):
+    from pynput import keyboard
+
+    from kai import stopkey
+
+    key = stopkey.StopKey()
+    fired = []
+    key.triggered.connect(lambda: fired.append(1))
+    clock = [100.0]
+    monkeypatch.setattr(stopkey.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(stopkey, "_ignore_until", 0.0)
+
+    def press(k, after):
+        clock[0] += after
+        key._on_press(k)
+
+    press(keyboard.Key.esc, 1)
+    press(keyboard.Key.esc, 2)  # too far apart: an ordinary Esc, twice
+    assert not fired
+    press(keyboard.Key.esc, 0.3)
+    assert fired == [1]
+    press(keyboard.Key.esc, 5)
+    press(keyboard.KeyCode.from_char("a"), 0.1)  # another key in between
+    press(keyboard.Key.esc, 0.1)
+    assert fired == [1]
+    stopkey.ignore_own_press()  # kai itself pressing Esc in an app
+    press(keyboard.Key.esc, 0.1)
+    press(keyboard.Key.esc, 0.1)
+    assert fired == [1]
+
+
+def test_the_app_wires_the_stop_to_the_agent(monkeypatch):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from kai import app as kai_app
+    from kai.ui.main_window import MainWindow
+
+    qt = QApplication.instance() or QApplication([])  # noqa: F841
+    monkeypatch.setattr(kai_app.HeadsetButton, "set_enabled", lambda self, on: None)
+    controller = kai_app.Controller(MainWindow())
+    halted = []
+
+    class Agent:
+        def halt(self):
+            halted.append(1)
+
+    controller.agent = Agent()
+    controller.window.stop_requested.emit()  # the menu entry
+    controller.stopkey.triggered.emit()  # the key
+    assert halted == [1, 1]
+    controller.stopkey.stop()

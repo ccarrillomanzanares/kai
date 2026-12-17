@@ -91,6 +91,32 @@ def _to_screen(x: float, y: float) -> tuple[int, int]:
     return round(left + x / 1000 * (width - 1)), round(top + y / 1000 * (height - 1))
 
 
+def lands_where_commands_run(x, y) -> bool:
+    """Whether a click at this point of the last screenshot needs the user's yes: see
+    desktop.point_runs_commands."""
+    try:
+        px, py = _to_screen(float(x), float(y))
+    except (RuntimeError, ValueError, TypeError):
+        return False  # no screenshot or a point outside it: the tool fails before clicking
+    return desktop.point_runs_commands(px, py)
+
+
+def describe_click(x, y, button: str = "left", double: bool = False) -> str:
+    """What a click would do, for the confirmation dialog: the point and what is there."""
+    from kai.tools import uia
+
+    kind = "Double-click" if double else f"{button} click".capitalize()
+    text = f"{kind} at {x:g}, {y:g} of the last screenshot"
+    try:
+        px, py = _to_screen(float(x), float(y))
+    except (RuntimeError, ValueError, TypeError):
+        return text
+    if hit := uia.describe_point(px, py):
+        return f"{text}, on {hit}"
+    w = desktop.window_at(px, py)
+    return f"{text}, in '{w.title}'" if w is not None and w.title else text
+
+
 def click_point(px: int, py: int, button: str = "left", double: bool = False) -> None:
     from pynput.mouse import Button, Controller
 
