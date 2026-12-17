@@ -391,9 +391,9 @@ ewmhlib==0.2 ; sys_platform == 'linux' \
     #   pymonctl
     #   pywinbox
     #   pywinctl
-google-auth==2.62.0 ; sys_platform == 'linux' or sys_platform == 'win32' \
-    --hash=sha256:0bef0ce54bdf9ce226c5d66e4264413bd918141c31bbe49fb52eac882f513d69 \
-    --hash=sha256:4ff4319aeb4ad128409759d397a9fcafad126d0031d241cc0dd6b9a00b43e3f3
+google-auth==2.63.5 ; sys_platform == 'linux' or sys_platform == 'win32' \
+    --hash=sha256:bfe8f0e09f8e58e8e4c84cb05852a6ec7cfc41f843700b5ff79f3fd77e06914f \
+    --hash=sha256:f3f9ca7647419e331d8e3683f4347afc0ef55e7d1f7e7d350de3291fa8dfaf42
     # via
     #   -c C:/Users/carlos/AppData/Local/Temp/claude/s/846588646852/scratchpad/tested.txt
     #   google-genai
